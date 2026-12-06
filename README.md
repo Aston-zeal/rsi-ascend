@@ -11,6 +11,9 @@ Recipe 知识库、策略门禁）和 [GEAK](https://github.com/AMD-AGI/GEAK)（
 
 ## 给别人使用
 
+在 DSH 中打开本仓库后，仓库级 [AGENTS.md](AGENTS.md) 会引导 agent 先读文档、运行离线演示并检查真实运行前置条件。
+它不会代替一次性环境准备，也不会自动启动真实 NPU 调优。
+
 使用者手册见 **[docs/user-guide.zh.md](docs/user-guide.zh.md)**，其中包含 wheel 安装、离线演示、
 真实 serving 调优和完整 CANNBot Triton 插件的步骤。
 
