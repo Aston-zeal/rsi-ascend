@@ -249,6 +249,22 @@ def cmd_kb(args: argparse.Namespace) -> None:
         print(f"{recipe.identity.canonical_id()}  best={recipe.best_metric} ({recipe.metric_name})  sessions={recipe.sessions}  lessons={lessons}")
 
 
+def cmd_visualize(args: argparse.Namespace) -> None:
+    from .visualize import write_visualization
+
+    if args.work_dir:
+        work_dir = Path(args.work_dir)
+    elif args.target:
+        work_dir = _config(args).work_dir()
+    else:
+        sys.exit("error: provide --target or --work-dir")
+    try:
+        out = write_visualization(work_dir, out=args.out)
+    except (OSError, ValueError) as exc:
+        sys.exit(f"error: {exc}")
+    print(f"visualization: {out}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rsi-ascend", description="Sub-iteration closed-loop tuning for vLLM-Ascend.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -282,6 +298,12 @@ def build_parser() -> argparse.ArgumentParser:
     kb.add_argument("--target")
     kb.add_argument("--path")
     kb.set_defaults(func=cmd_kb)
+
+    visualize = sub.add_parser("visualize", help="render an interactive HTML report from a recorded session")
+    visualize.add_argument("--target")
+    visualize.add_argument("--work-dir")
+    visualize.add_argument("--out")
+    visualize.set_defaults(func=cmd_visualize)
     return parser
 
 

@@ -12,6 +12,7 @@ It registers seven tools:
 | `rsi_ascend_run` | Start or resume a tuning session as a background job. |
 | `rsi_ascend_status` | Read a background job or query a target's saved session state. |
 | `rsi_ascend_stop` | Stop a background tuning job and its process group. |
+| `rsi_ascend_visualize` | Generate a self-contained interactive HTML report with metric history, phase timeline, attempt outcomes, accepted stack, kernel heads and log evidence. |
 | `rsi_ascend_report` | Regenerate `report.md` and `summary.json` for a target. |
 
 ## Install into DSH
@@ -32,6 +33,8 @@ It registers seven tools:
    > 检查 /path/to/target.serving-only.yaml，然后后台启动调优，稍后告诉我进度。
 
    > 停止刚才那个调优任务。
+
+   > 把刚才的调优过程生成可视化 HTML 报告。
 
 The CLI and target host are still required. This package does not bundle vLLM-Ascend, CANNBot, models, or agent credentials.
 

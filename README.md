@@ -61,6 +61,19 @@ rsi-ascend run   --target target.yaml     # 运行；中断后用同一条命令
 rsi-ascend status --target target.yaml    # 查看阶段、周期和已保留的变更
 ```
 
+## 调优过程可视化
+
+已有会话不需要重新运行，直接生成交互式 HTML：
+
+```bash
+rsi-ascend visualize --target target.serving-only.yaml
+# 或指定会话目录
+rsi-ascend visualize --work-dir runs/full-remote-simulation/run
+```
+
+报告包含指标曲线、阶段时间线、实验结果分布、实验明细、保留堆栈、内核热点和日志证据，输出为 `tuning-report.html`。
+DSH 插件也提供 `rsi_ascend_visualize` 工具，可在聊天中说“把刚才的调优过程生成可视化报告”。
+
 ## 目标文件里最重要的几项
 
 | 字段 | 说明 |
@@ -130,6 +143,7 @@ rsi_ascend/
   remote_profiler.py 远端 profiling 采集，kernel_details.csv 回本机分析
   prompt.py prompts/ 规划 agent 与专家 agent 的提示词
   report.py cli.py   报告与命令行
+  visualize.py       自包含 HTML：指标曲线、阶段时间线、实验明细、热点和日志
 skills/rsi-ascend-driver/SKILL.md   给编码 agent 用的操作技能
 tests/               离线测试（全部不需要 NPU）
 ```

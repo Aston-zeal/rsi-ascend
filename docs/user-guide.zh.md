@@ -205,6 +205,7 @@ rsi-ascend run --target target.cannbot-triton.full.yaml
 | 文件 / 目录 | 内容 |
 |---|---|
 | `report.md` | 最终配置、总收益、全部实验及判定原因 |
+| `tuning-report.html` | 交互式可视化：指标曲线、阶段时间线、实验明细、堆栈、热点和日志；通过 `rsi_ascend visualize` 生成 |
 | `summary.json` | 供脚本读取的摘要 |
 | `state.json` | 会话状态，恢复运行使用，不要手改 |
 | `events.jsonl` | 协调器事件日志，包括拒绝原因和每次判定 |

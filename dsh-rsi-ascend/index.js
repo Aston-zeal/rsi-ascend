@@ -137,6 +137,21 @@ function apply(ctx, userConfig = {}) {
       presentCall: (args) => card('stop', `Stop RSI tuning job ${args.job_id}`, args.job_id),
     }),
     defineTool({
+      name: 'rsi_ascend_visualize',
+      description: 'Generate a self-contained interactive HTML report from a recorded rsi-ascend session, including metric history, phase timeline, attempt outcomes, accepted stack, kernel heads and log evidence.',
+      parameters: {
+        target: { type: 'string', required: true, description: 'Target file whose session should be visualized.' },
+        out: { type: 'string', description: 'Optional output HTML path; defaults to tuning-report.html in the session work_dir.' },
+      },
+      output: OUTPUT,
+      timeoutMs: 120000,
+      isConcurrencySafe: () => true,
+      execute: async (args) => normalize(await runner.sync([
+        'visualize', '--target', runner.resolveTarget(args.target), ...(args.out ? ['--out', runner.resolveTarget(args.out)] : []),
+      ])),
+      presentCall: (args) => card('report', `Visualize RSI session ${args.target}`, runner.resolveTarget(args.target)),
+    }),
+    defineTool({
       name: 'rsi_ascend_report',
       description: 'Regenerate report.md and summary.json for an rsi-ascend target and return the measured summary and report paths.',
       parameters: {
