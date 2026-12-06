@@ -263,6 +263,14 @@ def cmd_visualize(args: argparse.Namespace) -> None:
     except (OSError, ValueError) as exc:
         sys.exit(f"error: {exc}")
     print(f"visualization: {out}")
+    if args.png is not None:
+        from .visualize_png import write_metric_png
+
+        try:
+            png = write_metric_png(work_dir, out=None if args.png is True else args.png)
+        except (OSError, ValueError, RuntimeError) as exc:
+            sys.exit(f"error: {exc}")
+        print(f"metrics image: {png}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -303,6 +311,7 @@ def build_parser() -> argparse.ArgumentParser:
     visualize.add_argument("--target")
     visualize.add_argument("--work-dir")
     visualize.add_argument("--out")
+    visualize.add_argument("--png", nargs="?", const=True, help="also render a PNG chart; optional output path")
     visualize.set_defaults(func=cmd_visualize)
     return parser
 

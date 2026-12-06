@@ -142,12 +142,13 @@ function apply(ctx, userConfig = {}) {
       parameters: {
         target: { type: 'string', required: true, description: 'Target file whose session should be visualized.' },
         out: { type: 'string', description: 'Optional output HTML path; defaults to tuning-report.html in the session work_dir.' },
+        png: { type: 'boolean', description: 'Also render tuning-metrics.png with TTFT/TPOT/QPS charts for direct display.' },
       },
       output: OUTPUT,
       timeoutMs: 120000,
       isConcurrencySafe: () => true,
       execute: async (args) => normalize(await runner.sync([
-        'visualize', '--target', runner.resolveTarget(args.target), ...(args.out ? ['--out', runner.resolveTarget(args.out)] : []),
+        'visualize', '--target', runner.resolveTarget(args.target), ...(args.out ? ['--out', runner.resolveTarget(args.out)] : []), ...(args.png ? ['--png'] : []),
       ])),
       presentCall: (args) => card('report', `Visualize RSI session ${args.target}`, runner.resolveTarget(args.target)),
     }),
