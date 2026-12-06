@@ -1,6 +1,7 @@
 """Offline tests for the self-contained tuning visualization."""
 
 import json
+import base64
 from pathlib import Path
 
 from rsi_ascend.state import KEEP, REVERT, AttemptRecord, MeasurementRecord, SessionState, StackStep
@@ -73,3 +74,10 @@ def test_write_visualization_from_recorded_files(tmp_path: Path):
     assert out == tmp_path / "tuning-report.html"
     text = out.read_text(encoding="utf-8")
     assert "主指标变化" in text and "实验明细" in text and "协调器事件" in text
+
+
+def test_png_can_be_embedded_in_html():
+    encoded = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
+    html = render_html(build_visualization_data(sample_state(), [], {}), png_base64=encoded)
+    assert f"data:image/png;base64,{encoded}" in html
+    assert "统计图总览" in html

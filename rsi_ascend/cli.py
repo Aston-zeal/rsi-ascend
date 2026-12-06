@@ -259,17 +259,16 @@ def cmd_visualize(args: argparse.Namespace) -> None:
     else:
         sys.exit("error: provide --target or --work-dir")
     try:
-        out = write_visualization(work_dir, out=args.out)
-    except (OSError, ValueError) as exc:
+        png = None
+        if args.png is not None:
+            from .visualize_png import write_metric_png
+
+            png = write_metric_png(work_dir, out=None if args.png is True else args.png)
+        out = write_visualization(work_dir, out=args.out, png_path=png)
+    except (OSError, ValueError, RuntimeError) as exc:
         sys.exit(f"error: {exc}")
     print(f"visualization: {out}")
-    if args.png is not None:
-        from .visualize_png import write_metric_png
-
-        try:
-            png = write_metric_png(work_dir, out=None if args.png is True else args.png)
-        except (OSError, ValueError, RuntimeError) as exc:
-            sys.exit(f"error: {exc}")
+    if png is not None:
         print(f"metrics image: {png}")
 
 

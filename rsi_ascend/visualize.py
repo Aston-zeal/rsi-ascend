@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import statistics
+import base64
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -181,7 +182,7 @@ def _safe_json(data: dict[str, Any]) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
 
 
-def render_html(data: dict[str, Any]) -> str:
+def render_html(data: dict[str, Any], *, png_base64: str | None = None) -> str:
     """Render a standalone HTML document; all dynamic values stay JSON/text, never raw HTML."""
     title = f"RSI Ascend · {data.get('session_id', 'session')}"
     template = r'''<!doctype html>
@@ -198,6 +199,7 @@ def render_html(data: dict[str, Any]) -> str:
 <body><main>
 <header><h1>RSI Ascend 调优过程</h1><div class="sub" id="session-meta"></div></header>
 <section class="grid" id="kpis"></section>
+__PNG_SECTION__
 <section class="grid" style="margin-top:16px">
   <div class="card span8"><h2>主指标变化</h2><div class="legend" id="chart-legend"></div><div class="chart-wrap" id="metric-chart"></div></div>
   <div class="card span6"><h2>TTFT avg</h2><div class="muted" id="series-ttft_avg-meta"></div><div class="chart-wrap" id="series-ttft_avg"></div></div>
@@ -242,10 +244,19 @@ function stack(){const root=$('stack');if(!D.stack.length){root.append(el('div',
 function kernels(){const root=$('kernels');if(!D.kernels.length){root.append(el('div',{class:'empty'},'没有 profiling 热点'));return}D.kernels.forEach(k=>{const row=el('div',{class:'bar-row'});row.append(el('span',{title:k.name},k.name),el('strong',{},`${fmt(k.pct,1)}%`));const track=el('div',{class:'bar-track'});track.append(el('div',{class:'bar-fill',style:`width:${Math.min(100,k.pct||0)}%`}));row.append(track);root.append(row)})}kernels();
 function events(){const root=$('events');if(!D.events.length){root.append(el('div',{class:'empty'},'没有事件'));return}D.events.forEach(e=>{const row=el('div',{class:'event'});row.append(el('span',{class:'muted'},String(e.seq??'')),el('span',{},e.event||''),el('span',{class:'name'},e.reason||e.name||e.attempt||''));root.append(row)})}events();
 </script></body></html>'''
-    return template.replace("__TITLE__", title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")).replace("__DATA__", _safe_json(data))
+    png_section = ""
+    if png_base64:
+        png_section = (
+            '<section class="card" style="margin-top:16px"><h2>统计图总览</h2>'
+            '<div class="muted" style="margin-bottom:12px">内嵌 PNG：TTFT avg/p50、TPOT avg/p50、QPS；下方为交互式图表。</div>'
+            f'<img src="data:image/png;base64,{png_base64}" alt="TTFT / TPOT / QPS 调优统计图" '
+            'style="display:block;width:100%;height:auto;border-radius:10px">'
+            '</section>'
+        )
+    return template.replace("__TITLE__", title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")).replace("__DATA__", _safe_json(data)).replace("__PNG_SECTION__", png_section)
 
 
-def write_visualization(work_dir: Path | str, *, out: Path | str | None = None) -> Path:
+def write_visualization(work_dir: Path | str, *, out: Path | str | None = None, png_path: Path | str | None = None) -> Path:
     """Read a session's saved state and event log and write ``tuning-report.html``."""
     work_dir = Path(work_dir).expanduser().resolve()
     state = load_state(work_dir / "state.json")
@@ -257,5 +268,6 @@ def write_visualization(work_dir: Path | str, *, out: Path | str | None = None) 
     target = Path(out) if out else work_dir / "tuning-report.html"
     if not target.is_absolute():
         target = work_dir / target
-    write_text_atomic(target, render_html(data))
+    png_base64 = base64.b64encode(Path(png_path).read_bytes()).decode("ascii") if png_path else None
+    write_text_atomic(target, render_html(data, png_base64=png_base64))
     return target
