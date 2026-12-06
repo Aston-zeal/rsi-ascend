@@ -71,7 +71,7 @@ rsi-ascend visualize --target target.serving-only.yaml
 rsi-ascend visualize --work-dir runs/full-remote-simulation/run
 ```
 
-报告包含指标曲线、阶段时间线、实验结果分布、实验明细、保留堆栈、内核热点和日志证据，输出为 `tuning-report.html`。
+报告包含 **TTFT avg / p50、TPOT avg / p50、QPS（requests/s）** 及主指标曲线、阶段时间线、实验结果分布、实验明细、保留堆栈、内核热点和日志证据，输出为 `tuning-report.html`。
 DSH 插件也提供 `rsi_ascend_visualize` 工具，可在聊天中说“把刚才的调优过程生成可视化报告”。
 
 ## 目标文件里最重要的几项

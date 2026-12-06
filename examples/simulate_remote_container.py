@@ -250,12 +250,22 @@ class SimBenchRunner:
 
     def run_round(self, label: str, *, stack_fingerprint: str, out_dir: str) -> BenchMetrics:
         value = self.cluster.current_output_tps
+        ttft_avg, ttft_p50, tpot_avg, tpot_p50 = {
+            1000.0: (120.0, 110.0, 15.0, 14.0),
+            1080.0: (112.0, 102.0, 14.0, 13.0),
+            1140.0: (108.0, 98.0, 13.2, 12.4),
+            1280.0: (96.0, 88.0, 12.0, 11.0),
+        }.get(value, (120.0, 110.0, 15.0, 14.0))
         return BenchMetrics(
             output_tps=value,
             request_tps=value / 256,
             request_goodput=value / 256,
-            ttft_p99_ms=120.0,
-            tpot_p99_ms=15.0,
+            ttft_avg_ms=ttft_avg,
+            ttft_p50_ms=ttft_p50,
+            tpot_avg_ms=tpot_avg,
+            tpot_p50_ms=tpot_p50,
+            ttft_p99_ms=ttft_avg * 1.2,
+            tpot_p99_ms=tpot_avg * 1.2,
             itl_p99_ms=15.0,
             success_rate=1.0,
             completed=50,

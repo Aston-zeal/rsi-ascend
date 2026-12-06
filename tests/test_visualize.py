@@ -8,7 +8,21 @@ from rsi_ascend.visualize import build_visualization_data, render_html, write_vi
 
 
 def measurement(value: float, label: str) -> MeasurementRecord:
-    return MeasurementRecord(label, "fp", {"output_tps": value}, True, 0.8)
+    return MeasurementRecord(
+        label,
+        "fp",
+        {
+            "output_tps": value,
+            "request_tps": value / 10,
+            "ttft_avg_ms": 100.0,
+            "ttft_p50_ms": 90.0,
+            "tpot_avg_ms": 20.0,
+            "tpot_p50_ms": 18.0,
+        },
+        True,
+        0.8,
+        rounds=[{"request_tps": value / 10, "ttft_avg_ms": 100.0, "ttft_p50_ms": 90.0, "tpot_avg_ms": 20.0, "tpot_p50_ms": 18.0}],
+    )
 
 
 def sample_state() -> SessionState:
@@ -33,6 +47,10 @@ def test_data_model_contains_points_attempts_phases_and_kernels():
     assert data["status_counts"] == {"KEEP": 1, "REVERT": 1}
     assert data["phases"][0]["duration_s"] == 2.0
     assert data["kernels"][0]["name"] == "attention"
+    assert data["series"]["ttft_avg"]["points"][0]["value"] == 100.0
+    assert data["series"]["ttft_p50"]["points"][0]["value"] == 90.0
+    assert data["series"]["qps"]["points"][1]["value"] == 10.5
+    assert data["series"]["qps"]["points"][1]["rounds"] == [10.5]
     assert data["events"][0]["event"] == "judged"
 
 

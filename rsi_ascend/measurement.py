@@ -25,6 +25,10 @@ METRIC_KEYS = (
     "request_goodput",
     "ttft_p99_ms",
     "tpot_p99_ms",
+    "ttft_avg_ms",
+    "ttft_p50_ms",
+    "tpot_avg_ms",
+    "tpot_p50_ms",
     "itl_p99_ms",
     "e2el_p99_ms",
     "success_rate",
@@ -41,6 +45,10 @@ class BenchMetrics:
     request_goodput: float | None = None
     ttft_p99_ms: float | None = None
     tpot_p99_ms: float | None = None
+    ttft_avg_ms: float | None = None
+    ttft_p50_ms: float | None = None
+    tpot_avg_ms: float | None = None
+    tpot_p50_ms: float | None = None
     itl_p99_ms: float | None = None
     e2el_p99_ms: float | None = None
     success_rate: float | None = None

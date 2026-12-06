@@ -173,6 +173,10 @@ def test_parse_sample_document() -> None:
         request_goodput=4.6,
         ttft_p99_ms=118.9,
         tpot_p99_ms=15.2,
+        ttft_avg_ms=45.1,
+        ttft_p50_ms=40.2,
+        tpot_avg_ms=12.0,
+        tpot_p50_ms=11.9,
         itl_p99_ms=15.5,
         e2el_p99_ms=3200.1,
         success_rate=0.95,  # 190 of 200 prompts completed
@@ -346,6 +350,7 @@ def test_mock_is_deterministic_for_a_fingerprint_and_label(monkeypatch: pytest.M
     assert first.request_tps == first.output_tps / 200
     assert first.request_goodput == first.request_tps
     assert (first.ttft_p99_ms, first.tpot_p99_ms, first.itl_p99_ms, first.e2el_p99_ms) == (120.0, 15.0, 15.0, None)
+    assert (first.ttft_avg_ms, first.ttft_p50_ms, first.tpot_avg_ms, first.tpot_p50_ms) == (100.0, 110.0, 12.0, 13.0)
     assert (first.success_rate, first.completed, first.duration_s) == (1.0, 50, 0.01)
 
 
