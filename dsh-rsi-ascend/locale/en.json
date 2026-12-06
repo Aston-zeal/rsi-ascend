@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "RSI Ascend tuning",
+    "description": "Run vLLM-Ascend tuning from chat: offline demo, target checks, background run/resume, progress, stop and reports. Recommended split keeps analysis local while SSH applies changes and runs validation remotely. After enabling, start a new chat and ask for the offline demo. Real tuning can consume NPUs. The full CANNBot agent workflow is not suitable when all analysis must remain local."
+  }
+}

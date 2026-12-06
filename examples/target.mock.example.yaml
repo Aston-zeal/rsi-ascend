@@ -1,0 +1,38 @@
+# Offline demo: no NPU, no agent, no server. Everything is simulated.
+session:
+  name: mock-demo
+  work_dir: ./runs/mock-demo
+  budget_minutes: 60
+  max_cycles: 2
+model:
+  path: Qwen/Qwen3-8B
+framework:
+  checkout: null
+hardware:
+  type: mock-910b
+  npus: 1
+probe:
+  kind: mock
+server:
+  kind: mock
+bench:
+  kind: mock
+profile:
+  kind: mock
+  enabled: true
+objective:
+  accuracy:
+    enabled: true
+    kind: mock
+agent:
+  backend: mock
+  mock_script: ./examples/mock_agent.jsonl
+  turn_timeout_s: 5
+# Simulated rounds are instant; the defaults assume real benchmarks.
+measurement:
+  round_cost_estimate_s: 1
+  launch_cost_estimate_s: 1
+cannbot:
+  kernel_backend: mock
+levers:
+  source_patch: false

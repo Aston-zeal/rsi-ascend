@@ -1,0 +1,22 @@
+# dsh-rsi-ascend bundle: chat tools for the standalone rsi-ascend CLI.
+- insert:
+    - id: rsi-ascend
+      name: dsh-rsi-ascend
+      config:
+        # The installed CLI entry point. On a host using uv source execution,
+        # set command to uv and argsPrefix to ["run", "rsi-ascend"].
+        command: rsi-ascend
+        argsPrefix: []
+        # null resolves relative targets against the current working directory.
+        cwd: null
+        syncTimeoutMs: 120000
+        runTimeoutMs: 21600000
+        # Optional full-remote mode: run the CLI and its coordinator on the Ascend host.
+        # Leave host null for the analysis-local scenario (recommended): the target uses executor.kind=ssh.
+        remote:
+          host: null
+          user: null
+          port: 22
+          key: null
+          # Remote base directory for relative targets and .rsi-ascend/jobs.
+          cwd: /tmp

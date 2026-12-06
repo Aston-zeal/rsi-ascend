@@ -1,0 +1,89 @@
+# 使用完整 CANNBot triton-op-generator Phase 0-7 插件优化现有 NPU Triton kernel。
+session:
+  name: cannbot-triton-full
+  work_dir: ./runs/cannbot-triton-full
+  # 必须容纳 plugin_timeout_s 和服务级复测；建议至少 360 分钟。
+  budget_minutes: 360
+  max_cycles: 1
+model:
+  # 必改：本机模型目录或可访问的模型 ID。
+  path: /models/Qwen3-8B
+  precision: bf16
+  tensor_parallel: 1
+framework:
+  name: vllm-ascend
+  # 必改：vllm-ascend 的 git 源码目录。
+  checkout: /opt/vllm-ascend
+hardware:
+  npus: 1
+  visible_devices: "0"
+executor:
+  # 完整插件目前只支持在昇腾机器上本地执行。
+  kind: local
+probe:
+  kind: auto
+server:
+  kind: vllm
+  host: 127.0.0.1
+  port: 8000
+bench:
+  kind: vllm-bench-serve
+profile:
+  enabled: true
+  kind: torch-npu
+base:
+  serve_args:
+    max-model-len: 32768
+  additional_config: {}
+  env:
+    TASK_QUEUE_ENABLE: "2"
+    CPU_AFFINITY_CONF: "1"
+    PYTORCH_NPU_ALLOC_CONF: expandable_segments:True
+workload:
+  dataset: random
+  input_len: 1024
+  output_len: 256
+  num_prompts: 100
+  request_rate: inf
+slo:
+  ttft_p99_ms: null
+  tpot_p99_ms: null
+objective:
+  primary_metric: output_tps
+  accuracy:
+    # 生产使用建议改成 command 并提供真实精度评估命令。
+    enabled: false
+    kind: null
+    command: null
+agent:
+  # 规划 agent；与 cannbot.provider 是两套独立配置。
+  backend: dsh
+cannbot:
+  root: /opt/cannbot
+  skills_root: /opt/cannbot-skills
+  # 完整 CANNBot 插件使用 opencode / claude / codex，不支持 dsh 作为该 orchestrator provider。
+  provider: opencode
+  kernel_backend: triton-op-generator
+  install_plugin: true
+  skip_dependency_repos: false
+  knowledge_root: null
+  plugin_timeout_s: 7200
+  metric_mode: speedup
+  target_speedup: 1.05
+  target_mfu: 60
+  target_policy: each_required_case
+  single_launch_required: false
+kernel:
+  # 必改：framework.checkout 下已经存在的 NPU Triton kernel。
+  target_path: vllm_ascend/ops/triton/attention/example.py
+msagent:
+  # 可选：补充 msOpProf / MFU / 精度分析，不影响 CANNBot 主流程。
+  skills_root: null
+kg_tools:
+  # 可选：在线只读检索，默认关闭。
+  enabled: false
+  root: null
+  api_key_env: ASCEND_KG_API_KEY
+levers:
+  source_patch: false
+  kernel: true

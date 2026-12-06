@@ -1,0 +1,108 @@
+# 本机分析、远端执行：源码/算子补丁 + 远端编译、隔离安装、profiling 回读。
+session:
+  name: remote-operator
+  work_dir: ./runs/remote-operator       # 本机分析、状态和报告目录
+  budget_minutes: 360
+  max_cycles: 1
+model:
+  path: /models/Qwen3-8B                 # 远端模型路径
+  precision: bf16
+  tensor_parallel: 1
+framework:
+  name: vllm-ascend
+  checkout: /opt/vllm-ascend              # 远端 git 源码目录
+hardware:
+  npus: 1
+  visible_devices: "0"
+executor:
+  kind: ssh
+  ssh:
+    host: ascend-server.example.com
+    user: ascend
+    port: 22
+    key: C:/Users/you/.ssh/id_ed25519     # 本机私钥
+    remote_work_dir: /work/rsi-execution  # 远端执行目录
+probe:
+  kind: auto
+server:
+  kind: vllm
+  host: 127.0.0.1
+  port: 8000
+  # 容器内部署脚本示例；它必须接收模型路径和后续 vLLM --flag 参数。
+  command: "bash /work/rsi/deploy_vllm.sh"
+container:
+  enabled: false
+  # 开启后填写你实际使用的创建/存在检查/就绪命令。
+  name: rsi-vllm
+  create_command: null
+  exists_command: null
+  reuse: true
+  ready_command: null
+  start_timeout_s: 300
+  auto_remove: false
+  cleanup_command: null
+  ssh:
+    host: null
+    port: 2222
+    user: root
+    password_env: RSI_CONTAINER_SSH_PASSWORD
+    host_key_check: false
+  work_dir: /tmp/rsi-ascend
+bench:
+  kind: vllm-bench-serve
+profile:
+  enabled: true
+  kind: torch-npu                         # 远端采集，回本机分析
+base:
+  serve_args:
+    max-model-len: 32768
+  additional_config: {}
+  env:
+    TASK_QUEUE_ENABLE: "2"
+    CPU_AFFINITY_CONF: "1"
+    PYTORCH_NPU_ALLOC_CONF: expandable_segments:True
+workload:
+  dataset: random
+  input_len: 1024
+  output_len: 256
+  num_prompts: 100
+  request_rate: inf
+slo:
+  ttft_p99_ms: null
+  tpot_p99_ms: null
+objective:
+  primary_metric: output_tps
+  accuracy:
+    # 生产建议改为 command，提供真实精度评估命令。
+    enabled: false
+    kind: null
+    command: null
+agent:
+  backend: dsh                            # 本机规划 agent
+cannbot:
+  # 本机 agent + CANNBot 技能；远端只执行构建/验证，不运行分析 agent。
+  kernel_backend: agent
+  skills_root: /opt/cannbot-skills         # 本机检出，可选
+msagent:
+  skills_root: null                        # 本机检出，可选
+kg_tools:
+  enabled: false
+kernel:
+  # 以下命令全部在远端 worktree 执行，不能启动 vllm serve。
+  build_command: "bash build.sh"
+  package_command: null
+  package_glob: "build_out/*.run"
+  install_command: null                    # 默认 bash <package> --install-path=<install_root>
+  install_root: null                       # 默认 <remote_work_dir>/operator-env/<attempt_id>
+  activation_env: {}                       # 默认 ASCEND_CUSTOM_OPP_PATH=<install_root>
+  correctness_command: "python3 tests/test_operator.py"
+  benchmark_command: "python3 benchmarks/operator_bench.py"
+  step_timeout_s: 3600
+  allow_global_install: false
+  uninstall_command: null
+levers:
+  config: true
+  source_patch: true
+  kernel: true
+  quantization: false
+  speculative: false

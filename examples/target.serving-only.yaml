@@ -1,0 +1,76 @@
+# 先做 serving 参数调优：不依赖 CANNBot，不改源码，不做算子委托。
+session:
+  name: serving-only
+  work_dir: ./runs/serving-only
+  budget_minutes: 240
+  max_cycles: 1
+model:
+  # 必改：本机模型目录或可访问的模型 ID。
+  path: /models/Qwen3-8B
+  precision: bf16
+  tensor_parallel: 1
+framework:
+  name: vllm-ascend
+  checkout: null
+hardware:
+  npus: 1
+  visible_devices: "0"
+executor:
+  # DSH 本机运行协调器和分析，远端服务器只执行起服、压测与验证。
+  kind: ssh
+  ssh:
+    # 必改：昇腾服务器 SSH 信息。
+    host: ascend-server.example.com
+    user: ascend
+    port: 22
+    key: C:/Users/you/.ssh/id_ed25519  # DSH 本机私钥；Linux 示例：/home/you/.ssh/id_ed25519
+    # 服务器上的执行目录；本机 session.work_dir 仍保存分析、状态和报告。
+    remote_work_dir: /work/rsi-execution
+probe:
+  kind: auto
+server:
+  kind: vllm
+  host: 127.0.0.1
+  port: 8000
+bench:
+  kind: vllm-bench-serve
+profile:
+  # 第一次联调先关闭；需要热点定位时再改为 true + torch-npu。
+  enabled: false
+  kind: torch-npu
+base:
+  serve_args:
+    max-model-len: 32768
+  additional_config: {}
+  env:
+    TASK_QUEUE_ENABLE: "2"
+    CPU_AFFINITY_CONF: "1"
+    PYTORCH_NPU_ALLOC_CONF: expandable_segments:True
+workload:
+  dataset: random
+  input_len: 1024
+  output_len: 256
+  num_prompts: 50
+  request_rate: inf
+slo:
+  ttft_p99_ms: null
+  tpot_p99_ms: null
+objective:
+  primary_metric: output_tps
+  accuracy:
+    # 首次联调关闭。生产调优建议改成 command 并提供真实精度评估命令。
+    enabled: false
+    kind: null
+    command: null
+measurement:
+  warmup_rounds: 1
+  repeats: 2
+agent:
+  # 也可改成 claude-code 或 codex；对应 CLI 必须已安装并配置好凭据。
+  backend: dsh
+levers:
+  config: true
+  source_patch: false
+  kernel: false
+  quantization: false
+  speculative: false

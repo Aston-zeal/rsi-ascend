@@ -1,0 +1,21 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Session outputs (targets are templates; runs are data)
+runs/
+sessions/
+*.sqlite3
+*.sqlite-journal
+
+# Secrets and local settings
+.env
+target*.yaml
+target*.json
+!target.example.yaml
+!target.mock.example.yaml
+!examples/target*.yaml

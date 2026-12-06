@@ -1,0 +1,87 @@
+# rsi-ascend target file. Only the keys you set differ from the defaults;
+# run `rsi-ascend init --out target.yaml` to start from this template.
+session:
+  name: qwen3-8b-ascend
+  work_dir: ./runs/qwen3-8b
+  budget_minutes: 240
+  max_cycles: 3
+model:
+  path: Qwen/Qwen3-8B
+  precision: bf16
+  tensor_parallel: 1
+framework:
+  name: vllm-ascend
+  # Replace with your git checkout; required for source patches and kernel work.
+  checkout: /opt/vllm-ascend
+hardware:
+  npus: 1
+  # ASCEND_RT_VISIBLE_DEVICES, e.g. "0,1"
+  visible_devices: null
+base:
+  serve_args:
+    max-model-len: 32768
+  additional_config: {}
+  env:
+    TASK_QUEUE_ENABLE: "2"
+    CPU_AFFINITY_CONF: "1"
+    PYTORCH_NPU_ALLOC_CONF: expandable_segments:True
+workload:
+  dataset: random
+  input_len: 1024
+  output_len: 256
+  num_prompts: 200
+  request_rate: inf
+slo:
+  ttft_p99_ms: null
+  tpot_p99_ms: null
+objective:
+  primary_metric: output_tps
+  accuracy:
+    enabled: true
+    # A command that prints one score (the last number on stdout is used),
+    # e.g. an lm-eval or GSM8K evaluation against the running server.
+    kind: null
+    command: null
+    tolerance: 0.05
+agent:
+  # dsh | claude-code | codex | mock
+  backend: dsh
+cannbot:
+  # CANNBot checkouts used by the primary operator-optimization path.
+  root: /opt/cannbot
+  skills_root: /opt/cannbot-skills
+  # CANNBot first: ops-perf-optimize | triton-op-generator | agent | mock
+  # agent = CANNBot skills with supplementary msAgent profiling/validation.
+  kernel_backend: ops-perf-optimize
+  # Full triton-op-generator Phase 0-7 settings (when kernel_backend is triton-op-generator).
+  install_plugin: true                 # project-local install into kernel/<attempt>/project
+  skip_dependency_repos: false
+  knowledge_root: null                 # optional existing cannbot-knowledge checkout
+  plugin_timeout_s: 7200
+  metric_mode: speedup                 # speedup | mfu
+  target_speedup: 1.05
+  target_mfu: 60
+  target_policy: each_required_case    # or geometric_mean
+  single_launch_required: false
+msagent:
+  # Optional checkout of gitcode.com/Ascend/msagent (26.2.0 or later).
+  skills_root: null
+  skills:
+    - ops-performance-tuning
+    - msot-msopprof-operator-profiler
+  extra_skills: []
+kg_tools:
+  # Optional online read-only Ascend KG retrieval. Disabled by default.
+  enabled: false
+  root: null
+  api_key_env: ASCEND_KG_API_KEY
+kernel:
+  # Direct-operator commands, never vllm serve. Null means "evidence missing".
+  build_command: null
+  correctness_command: null
+  benchmark_command: null
+  warmup: 3
+  repeat: 20
+  # Existing NPU Triton kernel for the full CANNBot plugin, relative to framework.checkout.
+  # Example: vllm_ascend/ops/triton/attention/example.py
+  target_path: null

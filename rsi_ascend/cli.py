@@ -1,0 +1,296 @@
+"""Command line entry point: ``rsi-ascend <command>`` or ``python -m rsi_ascend``."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .config import Config, ConfigError, load_config
+from .state import load_state
+from .util import write_text_atomic
+
+EXAMPLE_TARGET = """# rsi-ascend target file. Only the keys you set differ from the defaults;
+# run `rsi-ascend init --out target.yaml` to start from this template.
+session:
+  name: qwen3-8b-ascend
+  work_dir: ./runs/qwen3-8b
+  budget_minutes: 240
+  max_cycles: 3
+model:
+  path: Qwen/Qwen3-8B
+  precision: bf16
+  tensor_parallel: 1
+framework:
+  name: vllm-ascend
+  # Replace with your git checkout; required for source patches and kernel work.
+  checkout: /opt/vllm-ascend
+hardware:
+  npus: 1
+  # ASCEND_RT_VISIBLE_DEVICES, e.g. "0,1"
+  visible_devices: null
+base:
+  serve_args:
+    max-model-len: 32768
+  additional_config: {}
+  env:
+    TASK_QUEUE_ENABLE: "2"
+    CPU_AFFINITY_CONF: "1"
+    PYTORCH_NPU_ALLOC_CONF: expandable_segments:True
+workload:
+  dataset: random
+  input_len: 1024
+  output_len: 256
+  num_prompts: 200
+  request_rate: inf
+slo:
+  ttft_p99_ms: null
+  tpot_p99_ms: null
+objective:
+  primary_metric: output_tps
+  accuracy:
+    enabled: true
+    # A command that prints one score (the last number on stdout is used),
+    # e.g. an lm-eval or GSM8K evaluation against the running server.
+    kind: null
+    command: null
+    tolerance: 0.05
+agent:
+  # dsh | claude-code | codex | mock
+  backend: dsh
+cannbot:
+  # CANNBot checkouts used by the primary operator-optimization path.
+  root: /opt/cannbot
+  skills_root: /opt/cannbot-skills
+  # CANNBot first: ops-perf-optimize | triton-op-generator | agent | mock
+  # agent = CANNBot skills with supplementary msAgent profiling/validation.
+  kernel_backend: ops-perf-optimize
+  # Full triton-op-generator Phase 0-7 settings (when kernel_backend is triton-op-generator).
+  install_plugin: true                 # project-local install into kernel/<attempt>/project
+  skip_dependency_repos: false
+  knowledge_root: null                 # optional existing cannbot-knowledge checkout
+  plugin_timeout_s: 7200
+  metric_mode: speedup                 # speedup | mfu
+  target_speedup: 1.05
+  target_mfu: 60
+  target_policy: each_required_case    # or geometric_mean
+  single_launch_required: false
+msagent:
+  # Optional checkout of gitcode.com/Ascend/msagent (26.2.0 or later).
+  skills_root: null
+  skills:
+    - ops-performance-tuning
+    - msot-msopprof-operator-profiler
+  extra_skills: []
+kg_tools:
+  # Optional online read-only Ascend KG retrieval. Disabled by default.
+  enabled: false
+  root: null
+  api_key_env: ASCEND_KG_API_KEY
+kernel:
+  # Direct-operator commands, never vllm serve. Null means "evidence missing".
+  build_command: null
+  correctness_command: null
+  benchmark_command: null
+  warmup: 3
+  repeat: 20
+  # Existing NPU Triton kernel for the full CANNBot plugin, relative to framework.checkout.
+  # Example: vllm_ascend/ops/triton/attention/example.py
+  target_path: null
+"""
+
+EXAMPLE_MOCK_TARGET = """# Offline demo: no NPU, no agent, no server. Everything is simulated.
+session:
+  name: mock-demo
+  work_dir: ./runs/mock-demo
+  budget_minutes: 60
+  max_cycles: 2
+model:
+  path: Qwen/Qwen3-8B
+framework:
+  checkout: null
+hardware:
+  type: mock-910b
+  npus: 1
+probe:
+  kind: mock
+server:
+  kind: mock
+bench:
+  kind: mock
+profile:
+  kind: mock
+  enabled: true
+objective:
+  accuracy:
+    enabled: true
+    kind: mock
+agent:
+  backend: mock
+  mock_script: null  # null uses the demo packaged inside the wheel
+  turn_timeout_s: 5
+# Simulated rounds are instant; the defaults assume real benchmarks.
+measurement:
+  round_cost_estimate_s: 1
+  launch_cost_estimate_s: 1
+cannbot:
+  kernel_backend: mock
+levers:
+  source_patch: false
+"""
+
+
+def _config(args: argparse.Namespace) -> Config:
+    try:
+        return load_config(args.target)
+    except (ConfigError, RuntimeError, ValueError) as exc:
+        sys.exit(f"error: {exc}")
+    raise AssertionError("unreachable")
+
+
+def _print_summary(result: dict[str, Any]) -> None:
+    gain = result.get("total_gain_pct")
+    print(
+        f"session {result['session_id']}: {result['primary_metric']} {_num(result.get('baseline'))} -> {_num(result.get('final'))}"
+        f" ({'n/a' if gain is None else f'{gain:+.2f}'}%), {result['attempts']} attempts, stop: {result.get('stop_reason')}"
+    )
+    print(f"report: {result['report_path']}")
+
+
+def _num(value: Any) -> str:
+    return "n/a" if value is None else f"{value:.2f}"
+
+
+def cmd_init(args: argparse.Namespace) -> None:
+    out = Path(args.out)
+    if out.exists() and not args.force:
+        sys.exit(f"error: {out} exists (use --force to overwrite)")
+    write_text_atomic(out, EXAMPLE_MOCK_TARGET if args.mock else EXAMPLE_TARGET)
+    print(f"wrote {out}")
+
+
+def cmd_run(args: argparse.Namespace) -> None:
+    from .loop import Coordinator, CoordinatorError
+
+    cfg = _config(args)
+    try:
+        coordinator = Coordinator(cfg, resume=not args.fresh)
+        state = coordinator.run()
+    except CoordinatorError as exc:
+        sys.exit(f"error: {exc}")
+    from .report import write_report
+
+    result = write_report(cfg, state, cfg.work_dir(), stop_reason=state.stop_reason)
+    _print_summary(result)
+
+
+def cmd_status(args: argparse.Namespace) -> None:
+    cfg = _config(args)
+    path = cfg.work_dir() / "state.json"
+    if not path.is_file():
+        sys.exit(f"error: no session found at {path}")
+    state = load_state(path)
+    metric = str(cfg.get("objective.primary_metric"))
+    print(f"session {state.session_id}: phase {state.phase}, cycle {state.cycle}, {len(state.attempts)} attempts, stop: {state.stop_reason}")
+    print(f"baseline {state.baseline_record.primary(metric) if state.baseline_record else None} -> current {state.current_metric} ({metric})")
+    for step in state.stack:
+        print(f"  [{step.verdict}] {step.name} ({step.lever}) {step.gain_pct:+.2f}%")
+
+
+def cmd_report(args: argparse.Namespace) -> None:
+    from .report import write_report
+
+    cfg = _config(args)
+    path = cfg.work_dir() / "state.json"
+    if not path.is_file():
+        sys.exit(f"error: no session found at {path}")
+    state = load_state(path)
+    result = write_report(cfg, state, cfg.work_dir(), stop_reason=state.stop_reason)
+    _print_summary(result)
+
+
+def cmd_check(args: argparse.Namespace) -> None:
+    from .loop import Coordinator
+
+    cfg = _config(args)
+    print("target file: ok")
+    if args.config_only:
+        return
+
+    try:
+        coordinator = Coordinator(cfg, resume=True)
+        problems = coordinator.check()
+    except Exception as exc:  # noqa: BLE001 - a diagnostic command reports, it does not crash
+        sys.exit(f"error: {exc}")
+    for problem in problems:
+        print(f"problem: {problem}")
+    if not problems:
+        print("agent backend: ready")
+    if cfg.get("probe.kind") != "mock":
+        result = coordinator.executor.run("npu-smi info", timeout_s=30)
+        print(f"npu-smi info: exit {result.returncode}")
+        print("\n".join(result.stdout.splitlines()[:12]))
+    print(f"work dir: {cfg.work_dir()}")
+
+
+def cmd_kb(args: argparse.Namespace) -> None:
+    from .recipe_kb import RecipeKB
+
+    path = Path(args.path) if args.path else None
+    if path is None:
+        cfg = _config(args)
+        path = cfg.work_dir() / "recipe_kb.sqlite3"
+    if not path.is_file():
+        sys.exit(f"error: no knowledge base at {path}")
+    for recipe in RecipeKB(path).all():
+        lessons = len(recipe.what_worked) + len(recipe.what_failed) + len(recipe.pitfalls)
+        print(f"{recipe.identity.canonical_id()}  best={recipe.best_metric} ({recipe.metric_name})  sessions={recipe.sessions}  lessons={lessons}")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="rsi-ascend", description="Sub-iteration closed-loop tuning for vLLM-Ascend.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    init = sub.add_parser("init", help="write an example target file")
+    init.add_argument("--out", default="target.yaml")
+    init.add_argument("--mock", action="store_true", help="write an offline demo target instead")
+    init.add_argument("--force", action="store_true")
+    init.set_defaults(func=cmd_init)
+
+    run = sub.add_parser("run", help="run (or resume) a session")
+    run.add_argument("--target", required=True)
+    run.add_argument("--fresh", action="store_true", help="refuse to resume an existing session in the work dir")
+    run.set_defaults(func=cmd_run)
+
+    status = sub.add_parser("status", help="show the state of a session")
+    status.add_argument("--target", required=True)
+    status.set_defaults(func=cmd_status)
+
+    report = sub.add_parser("report", help="rewrite report.md and summary.json")
+    report.add_argument("--target", required=True)
+    report.set_defaults(func=cmd_report)
+
+    check = sub.add_parser("check", help="validate the target file and the environment")
+    check.add_argument("--target", required=True)
+    check.add_argument("--config-only", action="store_true")
+    check.set_defaults(func=cmd_check)
+
+    kb = sub.add_parser("kb", help="list knowledge-base recipes")
+    kb.add_argument("--target")
+    kb.add_argument("--path")
+    kb.set_defaults(func=cmd_kb)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    args.func(args)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
