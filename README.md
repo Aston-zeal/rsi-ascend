@@ -24,6 +24,7 @@ Recipe 知识库、策略门禁）和 [GEAK](https://github.com/AMD-AGI/GEAK)（
 - [examples/target.remote.operator.yaml](examples/target.remote.operator.yaml)：本机分析、远端源码/算子编译、隔离安装、profiling 回读与验证。
 
 远端分工的详细说明见 **[docs/remote-execution.md](docs/remote-execution.md)**。
+A3 上 Qwen3.8-Flash-Next 的真实部署、验收和性能基线见 **[docs/qwen38-a3-deployment.md](docs/qwen38-a3-deployment.md)**。
 
 维护者可用 `uv build` 生成 wheel；提示词和离线演示脚本会一并打包。
 
@@ -156,7 +157,7 @@ tests/               离线测试（全部不需要 NPU）
 - 离线测试覆盖意图协议、策略门禁、判定规则、阶段迁移、知识库，以及完整的模拟会话
   （含源码补丁、msAgent 技能挂载、算子委托和调优产物保留）。另有远端 worktree、算子安装、
   profiling 回读和协调器级 SSH 集成测试。运行：`uv run pytest`。
-- **尚未在真实昇腾环境验证**：所有真实 SSH、vLLM-Ascend、CANNBot、msAgent 和 agent CLI 路径
-  都只按源码或文档实现并用模拟组件测试过。第一次上真机请先用小模型、单周期跑通，再放大。
+- **已完成一次真实 A3 部署验证**：Qwen3.8-Flash-Next W4A8、vLLM-Ascend 0.32.0rc1、文本与多模态推理，以及官方 100 请求性能基线；详见上述部署记录。
+- **完整调优闭环仍需真机验证**：远端 worktree、CANNBot、msAgent、自动回滚和 agent CLI 路径主要按源码或文档实现并用模拟组件测试过。第一次自动调优请先跑单周期并核对日志。
 
 本项目代码以 MIT 许可证发布。
