@@ -15,7 +15,7 @@ import random
 import shlex
 from collections.abc import Iterator
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .config import Config
@@ -272,6 +272,59 @@ class VllmBenchServeRunner(BenchRunner):
         return metrics
 
 
+class BusinessMmBenchRunner(BenchRunner):
+    """Run the exact HTTP-image business workload and read its vLLM-compatible JSON."""
+
+    def __init__(self, cfg: Config, executor: Executor) -> None:
+        self.cfg = cfg
+        self.executor = executor
+
+    def _result_path(self, out_dir: str, filename: str) -> str:
+        path_type = PurePosixPath if self.cfg.get("executor.kind") == "ssh" else Path
+        return str(path_type(out_dir) / filename)
+
+    def command(self, label: str, out_dir: str) -> list[str]:
+        script = str(self.cfg.get("bench.business_mm_script"))
+        requests = self.cfg.require("bench.business_mm_requests")
+        host = str(self.cfg.get("server.host", "127.0.0.1"))
+        port = int(self.cfg.get("server.port", 8000))
+        command = [
+            "python3", script,
+            "--requests", str(requests),
+            "--url", f"http://{host}:{port}",
+            "--output-tokens", str(self.cfg.get("workload.output_len", 700)),
+            "--num-requests", str(self.cfg.get("workload.num_prompts", 100)),
+            "--output", self._result_path(out_dir, f"{label}.json"),
+            "--details", self._result_path(out_dir, f"{label}-details.json"),
+        ]
+        concurrency = self.cfg.get("workload.max_concurrency")
+        if concurrency is not None:
+            command += ["--max-concurrency", str(concurrency)]
+        if self.cfg.get("bench.business_mm_stage_metrics", False):
+            command += ["--pd-stage-profile", self._result_path(out_dir, f"{label}-pd-stages.json")]
+        return command
+
+    def run_round(self, label: str, *, stack_fingerprint: str, out_dir: str) -> BenchMetrics:
+        command = self.command(label, out_dir)
+        result = _run_benchmark(self.executor, command, float(self.cfg.get("bench.timeout_s", 7200)), "business multimodal benchmark")
+        path = self._result_path(out_dir, f"{label}.json")
+        try:
+            text = self.executor.read_text(path)
+        except (OSError, ExecError):
+            text = result.stdout
+        document = _result_document(text)
+        requested = int(self.cfg.get("workload.num_prompts", 100))
+        completed = document.get("completed")
+        if document.get("num_prompts") != requested or completed != requested:
+            raise BenchError(f"business multimodal benchmark completed {completed}/{requested} requests; see {path}")
+        for field, setting, default in (("input_lens", "input_len", 12000), ("output_lens", "output_len", 700)):
+            lengths = document.get(field)
+            expected = int(self.cfg.get(f"workload.{setting}", default))
+            if not isinstance(lengths, list) or len(lengths) != completed or any(length != expected for length in lengths):
+                raise BenchError(f"business multimodal benchmark expected {expected} tokens per request in {field}; see {path}")
+        return parse_vllm_bench_serve(text)
+
+
 class AisBenchRunner(BenchRunner):
     """Runs AISBench (``ais_bench``) in performance mode against the server.
 
@@ -352,6 +405,8 @@ def make_bench_runner(cfg: Config, executor: Executor) -> BenchRunner:
         return VllmBenchServeRunner(cfg, executor)
     if kind == "aisbench":
         return AisBenchRunner(cfg, executor)
+    if kind == "business-mm":
+        return BusinessMmBenchRunner(cfg, executor)
     if kind == "mock":
         return MockBenchRunner(cfg)
-    raise ValueError(f"bench.kind must be one of vllm-bench-serve, aisbench, mock; got {kind!r}")
+    raise ValueError(f"bench.kind must be one of vllm-bench-serve, aisbench, business-mm, mock; got {kind!r}")

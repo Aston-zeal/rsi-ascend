@@ -93,7 +93,10 @@ def cycle_floor_s(cfg: Config, budget: Budget) -> float:
     return min(3 * 3600.0, 0.15 * budget.total_s)
 
 
-def should_open_new_cycle(state: SessionState, cfg: Config, budget: Budget, *, cycle_gain_pct: float | None, all_directions_dry: bool) -> tuple[bool, str]:
+def should_open_new_cycle(
+    state: SessionState, cfg: Config, budget: Budget, *, cycle_gain_pct: float | None,
+    all_directions_dry: bool, validated_gain: bool = False,
+) -> tuple[bool, str]:
     """Decide at CYCLE_END whether another optimization cycle is worth its budget."""
     if state.stop_reason:
         return False, f"stop requested: {state.stop_reason}"
@@ -102,7 +105,7 @@ def should_open_new_cycle(state: SessionState, cfg: Config, budget: Budget, *, c
     if state.counter("finish_satisfied") or state.counter("finish_requested"):
         return False, "planner asked to finish: " + str(state.counters.get("finish_reason", "no reason given"))
     threshold = 0.1 + 0.9 / max(1, state.cycle)
-    if cycle_gain_pct is None or cycle_gain_pct <= threshold:
+    if not validated_gain and (cycle_gain_pct is None or cycle_gain_pct <= threshold):
         return False, f"this cycle gained {cycle_gain_pct if cycle_gain_pct is None else round(cycle_gain_pct, 2)}%, not above {threshold:.2f}%"
     if all_directions_dry:
         return False, "every optimization direction is saturated"

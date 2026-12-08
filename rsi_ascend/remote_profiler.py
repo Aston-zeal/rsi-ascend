@@ -8,7 +8,9 @@ import json
 import shlex
 import time
 from collections.abc import Sequence
+from pathlib import PurePosixPath
 from typing import Any
+from urllib.parse import urlsplit
 
 from .config import Config
 from .executor import CommandResult, ExecError, SshExecutor
@@ -214,3 +216,94 @@ class RemoteTorchNpuProfiler(Profiler):
             if remaining <= 0:
                 return None
             time.sleep(min(self.poll_interval_s, remaining))
+
+
+class RemotePdTorchNpuProfiler(RemoteTorchNpuProfiler):
+    """Capture representative Prefill and Decode workers during one routed workload."""
+
+    def _docker(self, command: list[str], timeout_s: float) -> str:
+        args = ["docker", "exec", str(self.cfg.require("profile.pd_container")), *command]
+        result = self.executor.run(args, timeout_s=timeout_s)
+        if not result.ok:
+            raise RuntimeError(f"profiling command {command[0]} failed: {_output_tail(result.stderr)}")
+        return result.stdout
+
+    def _endpoints(self) -> dict[str, str]:
+        roles = ("prefill", "decode-0")
+        endpoints = {}
+        for row in self.cfg.get("server.readiness") or []:
+            if row["name"] in roles:
+                url = urlsplit(row["url"])
+                if url.scheme and url.netloc:
+                    endpoints[row["name"]] = f"{url.scheme}://{url.netloc}"
+        if set(endpoints) != set(roles):
+            raise RuntimeError("per-role profiling needs absolute prefill and decode-0 readiness URLs")
+        return {role: endpoints[role] for role in roles}
+
+    def _collect_role(self, role: str, out_dir: str, timeout_s: float) -> tuple[list[dict], list[str]]:
+        remote = f"{out_dir}/{role}"
+        local = self.cfg.work_dir() / "measurements" / PurePosixPath(out_dir).name / role
+        local.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + timeout_s
+        analysed = False
+        while True:
+            paths = self._docker(["find", remote, "-name", KERNEL_DETAILS, "-type", "f"], 40).splitlines()
+            if paths:
+                rows = []
+                for index, path in enumerate(sorted(paths), 1):
+                    text = self._docker(["cat", path], 90)
+                    (local / f"{index:02d}-{KERNEL_DETAILS}").write_text(text, encoding="utf-8")
+                    rows.extend(row for row in csv.DictReader(io.StringIO(text)))
+                if rows:
+                    return rows, paths
+            if not analysed:
+                traces = self._docker(["find", remote, "-name", f"*{PROFILE_DIR_SUFFIX}", "-type", "d"], 40)
+                if traces.strip():
+                    code = "import sys; from torch_npu.profiler.profiler import analyse; analyse(sys.argv[1])"
+                    self._docker(["python", "-c", code, remote], timeout_s)
+                    analysed = True
+                    continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError(f"no kernel events exported for {role} under {remote}")
+            time.sleep(min(remaining, self.poll_interval_s))
+
+    def capture(self, *, url_base: str, out_dir: str, workload_command: list[str] | None) -> dict[str, Any]:
+        if not workload_command:
+            raise RuntimeError("PD profiling requires the routed business workload")
+        endpoints = self._endpoints()
+        timeout_s = float(self.cfg.get("profile.analyse_timeout_s", 1800))
+        started: list[str] = []
+        capture_error: BaseException | None = None
+        stop_errors: list[str] = []
+        try:
+            for endpoint in endpoints.values():
+                self._post(f"{endpoint}/start_profile", timeout_s)
+                started.append(endpoint)
+            self._run_workload(workload_command)
+        except BaseException as exc:
+            capture_error = exc
+            raise
+        finally:
+            for endpoint in reversed(started):
+                try:
+                    self._post(f"{endpoint}/stop_profile", timeout_s)
+                except RuntimeError as exc:
+                    stop_errors.append(str(exc))
+            if stop_errors and capture_error is None:
+                raise RuntimeError("; ".join(stop_errors))
+
+        roles = {}
+        artifacts = []
+        for role in endpoints:
+            rows, paths = self._collect_role(role, out_dir, timeout_s)
+            artifacts.extend(paths)
+            roles[role] = summarize_kernels(
+                rows, top_k=int(self.cfg.get("profile.top_k", 15)), head_pct=float(self.cfg.get("profile.head_pct", 5.0)),
+            )
+        heads = [{**row, "role": role} for role, data in roles.items() for row in data["heads"]]
+        top = [{**row, "role": role} for role, data in roles.items() for row in data["top_kernels"]]
+        return {
+            "source": "pd-torch-npu-ssh", "artifacts": artifacts, "analysis": "local", "by_role": roles,
+            "heads": sorted(heads, key=lambda row: -row["priority"]), "top_kernels": top,
+        }

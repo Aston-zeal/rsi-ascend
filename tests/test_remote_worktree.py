@@ -166,7 +166,7 @@ def test_create_uses_exact_head_and_expected_remote_sequence(
     assert local_git(expected_path, "branch", "--show-current") == "rsi/session-1/attempt-1"
     assert executor.commands == [
         "git -C /srv/framework rev-parse HEAD",
-        "git -C /srv/framework worktree add -b rsi/session-1/attempt-1 /srv/rsi/worktrees/attempt-1 HEAD",
+        f"git -C /srv/framework worktree add -b rsi/session-1/attempt-1 /srv/rsi/worktrees/attempt-1 {commit}",
     ]
     assert local_calls == [
         ["-C", str(manager.mirror_path), "fetch", "--force", "origin"],

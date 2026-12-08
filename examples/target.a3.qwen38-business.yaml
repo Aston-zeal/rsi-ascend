@@ -1,0 +1,157 @@
+# A3 PD business tuning template. Copy to target.local.yaml and fill site settings there.
+session:
+  name: qwen38-a3-pd-business
+  work_dir: ./runs/qwen38-a3-pd-business
+  budget_minutes: 2880
+  max_cycles: 3
+
+model:
+  path: /data/rsi-ascend/models/Qwen3.8-Flash-Next-w4a8
+  precision: W4A8
+  tensor_parallel: 2
+
+framework:
+  name: vllm-ascend
+  version: 0.32.0rc1
+  checkout: /data/rsi-ascend/vllm-ascend
+
+hardware:
+  type: Atlas-A3
+  npus: 16
+  visible_devices: "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15"
+
+base:
+  env: {}  # Set LOCAL_IP and NIC_NAME for the PD network in your local copy.
+
+executor:
+  kind: ssh
+  ssh:
+    host: null  # Direct SSH host, or loopback for a local tunnel.
+    port: 22    # For a tunnel, set its local listener port.
+    user: null
+    password_env: RSI_REMOTE_SSH_PASSWORD
+    host_key_check: true
+    remote_work_dir: /data/rsi-ascend/execution
+
+server:
+  kind: vllm
+  command: /data/rsi-ascend/scripts/docker_exec_qwen38.sh
+  host: 127.0.0.1
+  port: 25570
+  health_path: /healthcheck
+  ready_log_marker: 'PD service ready:'
+  launch_timeout_s: 5400
+  total_cards: 16
+  readiness:
+    - {name: prefill, url: "http://127.0.0.1:25568/v1/models"}
+    - {name: decode-0, url: "http://127.0.0.1:25569/v1/models"}
+    - {name: decode-1, url: "http://127.0.0.1:25579/v1/models"}
+    - {name: decode-2, url: "http://127.0.0.1:25589/v1/models"}
+    - {name: decode-3, url: "http://127.0.0.1:25599/v1/models"}
+    - {name: routeserver, url: "http://127.0.0.1:25570/healthcheck"}
+
+workload:
+  dataset: business-mm
+  input_len: 12000
+  output_len: 700
+  num_prompts: 100
+  request_rate: inf
+  max_concurrency: 32
+
+bench:
+  kind: business-mm
+  business_mm_script: /data/rsi-ascend/scripts/business_mm_bench.py
+  business_mm_requests: /data/rsi-ascend/business-mm/requests.json
+  business_mm_stage_metrics: true
+  timeout_s: 7200
+
+slo:
+  ttft_p50_ms: 550
+  tpot_avg_ms: 9
+  min_qps_per_card: 0.2
+
+objective:
+  primary_metric: qps_per_card
+  incremental_improvement: true
+  accuracy:
+    enabled: true
+    kind: command-suite
+    tolerance: 0
+    tolerances: {gpqa: 0, mme: 0}
+    timeout_s: 7200
+    commands:
+      gpqa: RSI_QWEN38_EVAL_CONTAINER=rsi-qwen38-eval-shm8g /data/rsi-ascend/scripts/eval_qwen38_accuracy.sh gpqa
+      mme: RSI_QWEN38_EVAL_CONTAINER=rsi-qwen38-eval-shm8g /data/rsi-ascend/scripts/eval_qwen38_accuracy.sh mme
+
+measurement:
+  warmup_rounds: 0  # the launcher performs text and multimodal warm-up
+  repeats: 2
+  noise_pct: 3.0
+  round_cost_estimate_s: 1800
+  launch_cost_estimate_s: 1200
+
+warmup:
+  enabled: true
+  requests: 3
+  multimodal: true
+  multimodal_requests: 1
+  model: qwen38-flash-next-a3-pd
+  image_path: ./runs/a3-deployment/warmup.png
+  max_tokens: 128
+  multimodal_prompt: Describe this image briefly.
+  timeout_s: 300
+
+evidence:
+  log_paths:
+    - /data/rsi-ascend/logs/pd/prefill.log
+    - /data/rsi-ascend/logs/pd/decode-0.log
+    - /data/rsi-ascend/logs/pd/decode-1.log
+    - /data/rsi-ascend/logs/pd/decode-2.log
+    - /data/rsi-ascend/logs/pd/decode-3.log
+    - /data/rsi-ascend/logs/pd/routeserver.log
+  max_bytes_per_log: 4194304
+  required: true
+
+agent:
+  backend: dsh
+  command: dsh-headless.cmd  # Install on PATH or set its local absolute path.
+  patch: null
+  turn_timeout_s: 1200
+
+profile:
+  enabled: true
+  kind: pd-torch-npu
+  pd_container: rsi-qwen38-a3
+
+levers:
+  config: true
+  source_patch: true
+  kernel: true
+  quantization: true
+  speculative: true
+  allowlist:
+    serve_args:
+      - max-num-seqs
+      - max-num-batched-tokens
+      - gpu-memory-utilization
+      - max-model-len
+      - enable-prefix-caching
+      - no-enable-prefix-caching
+      - enable-chunked-prefill
+      - no-enable-chunked-prefill
+    additional_config: []  # use reviewed role-specific source/config patches
+    env: [PREFILL_EXTRA_ARGS, DECODE_EXTRA_ARGS, RSI_PD_PREFILL_LAYOUT, RSI_PD_DECODE_MTP_TOKENS]
+
+cannbot:
+  kernel_backend: agent
+
+kb:
+  warm_start: true
+
+sweep:
+  enabled: true
+  points:
+    - {max_concurrency: 8}
+    - {max_concurrency: 16}
+    - {max_concurrency: 32}
+    - {max_concurrency: 64}

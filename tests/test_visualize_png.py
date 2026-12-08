@@ -1,4 +1,4 @@
-"""PNG rendering smoke test for the five metric charts."""
+"""PNG rendering smoke test for the metric charts."""
 
 from pathlib import Path
 
@@ -11,7 +11,7 @@ from rsi_ascend.visualize_png import render_metric_png
 
 def test_png_contains_a_rendered_chart_image(tmp_path: Path):
     series = {}
-    for key in ("ttft_avg", "ttft_p50", "tpot_avg", "tpot_p50", "qps"):
+    for key in ("ttft_avg", "ttft_p50", "tpot_avg", "tpot_p50", "qps", "qps_per_card"):
         series[key] = {
             "label": key,
             "unit": "ms" if key != "qps" else "requests/s",

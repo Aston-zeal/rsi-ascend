@@ -222,6 +222,8 @@ rsi-ascend run --target target.cannbot-triton.full.yaml
 - **REVERT**：回滚，不进入最终配置；
 - **DENIED**：意图未通过策略门禁，原因见 `events.jsonl`。
 
+配置 `objective.incremental_improvement: true` 后，只要有业务指标的改善超过测量噪声或由重复轮次证实、其余指标没有明显回退，并且精度通过基线门禁，就可以保留这一步。最终业务 SLO 单独记录，后续源码和算子试验从已保留的改动继续迭代。
+
 ## 7. 常见问题
 
 | 问题 | 处理方法 |

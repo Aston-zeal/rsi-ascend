@@ -152,16 +152,20 @@ class VllmServerLauncher(ServerLauncher):
         host = str(self.cfg.get("server.host", "127.0.0.1"))
         port = int(self.cfg.get("server.port", 8000))
         health_path = "/" + str(self.cfg.get("server.health_path", "/health")).lstrip("/")
+        health_url = f"http://{host}:{port}{health_path}"
         command, env = render_serve_command(self.cfg, stack_config)
         log_path = f"{log_dir}/server-{stack_fp}.log"
+        marker = self.cfg.get("server.ready_log_marker")
         try:
+            if marker and self.executor.http_get(health_url)[0] != 0:
+                raise ServerLaunchError("the health endpoint already answers before the new launcher starts")
             raw = self.executor.start_background(command, env=env, log_path=log_path)
         except (ExecError, OSError) as exc:
             raise ServerLaunchError(f"could not start the server: {exc}") from exc
         handle = ServerHandle(stack_fp, f"http://{host}:{port}", port, log_path, raw, self)
         timeout_s = float(self.cfg.get("server.launch_timeout_s", 900))
         try:
-            healthy = self._wait_until_healthy(f"http://{host}:{port}{health_path}", timeout_s)
+            healthy = self._wait_until_healthy(health_url, timeout_s, handle=handle, marker=marker)
         except (ExecError, OSError) as exc:
             self._shutdown(handle)  # a server nobody can reach is of no use
             raise ServerLaunchError(f"could not check the server health: {exc}", log_tail(log_path, executor=self.executor)) from exc
@@ -177,12 +181,17 @@ class VllmServerLauncher(ServerLauncher):
             raise ServerLaunchError(str(exc), log_tail(log_path, executor=self.executor)) from exc
         return self._register(handle)
 
-    def _wait_until_healthy(self, url: str, timeout_s: float) -> bool:
+    def _wait_until_healthy(self, url: str, timeout_s: float, *, handle: ServerHandle | None = None, marker: str | None = None) -> bool:
         """Poll the health endpoint every ``poll_interval_s`` seconds; ``True`` on HTTP 200 before the deadline."""
         deadline = time.monotonic() + timeout_s
         while True:
             status, _ = self.executor.http_get(url)
-            if status == 200:
+            if marker and handle is not None:
+                if self.executor.background_running(handle.handle) is False:
+                    raise ExecError("new launcher exited before readiness")
+                if status == 200 and marker in log_tail(handle.log_path, executor=self.executor):
+                    return True
+            elif status == 200:
                 return True
             remaining = deadline - time.monotonic()
             if remaining <= 0:

@@ -64,7 +64,7 @@ def make_backend(cfg: Any) -> AgentBackend:
     timeout = float(cfg.get("agent.turn_timeout_s", 900))
     model = cfg.get("agent.model")
     if name == "dsh":
-        return DshBackend(command=command, model=model, turn_timeout_s=timeout)
+        return DshBackend(command=command, model=model, turn_timeout_s=timeout, extra_patch=cfg.get("agent.patch"))
     if name == "claude-code":
         return ClaudeCodeBackend(command=command, model=model, turn_timeout_s=timeout)
     if name == "codex":

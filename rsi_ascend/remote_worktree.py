@@ -9,6 +9,7 @@ import posixpath
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tarfile
 import time
@@ -23,6 +24,18 @@ from .worktree import WorktreeError, create_worktree, remove_worktree
 
 _COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*\Z")
 _COMMIT = re.compile(r"[0-9a-fA-F]{1,64}\Z")
+
+
+def _extraction_path(path: Path) -> Path:
+    """Use the extended-length Windows path for deeply nested AscendC sources."""
+    if os.name != "nt":
+        return path
+    absolute = str(path.resolve())
+    if absolute.startswith("\\\\?\\"):
+        return Path(absolute)
+    if absolute.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + absolute[2:])
+    return Path("\\\\?\\" + absolute)
 
 
 @dataclass(frozen=True)
@@ -122,49 +135,90 @@ class RemoteWorktreeManager:
             raise WorktreeError(f"local git {' '.join(args[:2])} failed: {detail}")
         return completed.stdout
 
-    def _sync_mirror_from_archive(self) -> None:
+    def _remove_local_mirror_tree(self, path: Path) -> None:
+        resolved = path.resolve()
+        if resolved != path.absolute() or not resolved.is_relative_to(self.work_dir) or resolved == self.work_dir:
+            raise WorktreeError(f"local mirror escapes the session work dir: {resolved}")
+
+        def remove_readonly(operation: Any, filename: str, info: Any) -> None:
+            if os.name != "nt" or not isinstance(info[1], PermissionError):
+                raise info[1]
+            os.chmod(filename, stat.S_IWRITE)
+            operation(filename)
+
+        shutil.rmtree(_extraction_path(resolved), onerror=remove_readonly)
+
+    def _sync_mirror_from_archive(self, commit: str) -> None:
         """Mirror a password-only SSH host through `git archive`, without local git prompting."""
+        if (self.mirror_path / ".git").is_dir():
+            try:
+                archived_commit = self._run_local(
+                    ["-C", str(self.mirror_path), "config", "--local", "--get", "rsi.remoteSourceCommit"]
+                ).strip()
+            except WorktreeError:
+                archived_commit = ""
+            if archived_commit == commit:
+                return
         run_raw = getattr(self.executor, "run_raw", None)
         if not callable(run_raw):
             raise WorktreeError("password SSH mirroring requires executor.run_raw for git archive")
-        code, payload, stderr, _ = run_raw(["git", "-C", self.checkout, "archive", "--format=tar", "HEAD"])
+        code, payload, stderr, _ = run_raw(["git", "-C", self.checkout, "archive", "--format=tar", commit])
         if code != 0:
             raise WorktreeError(f"remote git archive failed: {stderr.decode('utf-8', errors='replace')[-1500:]}")
         self.mirror_path.parent.mkdir(parents=True, exist_ok=True)
         staging = self.mirror_path.parent / ".archive-staging"
+        extraction_path = _extraction_path(staging)
         if staging.exists():
-            shutil.rmtree(staging)
+            self._remove_local_mirror_tree(staging)
         staging.mkdir(parents=True)
         try:
             with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as archive:
-                for member in archive.getmembers():
+                members = archive.getmembers()
+                for member in members:
                     member_path = PurePosixPath(member.name)
-                    if member_path.is_absolute() or ".." in member_path.parts or member.issym() or member.islnk():
+                    if (
+                        member_path.is_absolute() or ".." in member_path.parts
+                        or not (member.isdir() or member.isfile())
+                        or (os.name == "nt" and any("\\" in part or ":" in part for part in member_path.parts))
+                    ):
                         raise WorktreeError(f"unsafe path or link in remote git archive: {member.name}")
-                try:
-                    archive.extractall(staging, filter="data")
-                except TypeError:  # Python versions before tarfile extraction filters
-                    archive.extractall(staging)
+                if os.name == "nt":
+                    for member in members:
+                        target = extraction_path.joinpath(*PurePosixPath(member.name).parts)
+                        if member.isdir():
+                            target.mkdir(parents=True, exist_ok=True)
+                        else:
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            reader = archive.extractfile(member)
+                            if reader is None:
+                                raise WorktreeError(f"remote archive omitted file contents: {member.name}")
+                            with reader, target.open("wb") as writer:
+                                shutil.copyfileobj(reader, writer)
+                else:
+                    try:
+                        archive.extractall(extraction_path, filter="data")
+                    except TypeError:  # Python versions before tarfile extraction filters
+                        archive.extractall(extraction_path)
             self._run_local(["-C", str(staging), "init", "-q"])
+            if os.name == "nt":
+                self._run_local(["-C", str(staging), "config", "core.longpaths", "true"])
             self._run_local(["-C", str(staging), "add", "-A"])
             self._run_local([
                 "-C", str(staging), "-c", "user.name=rsi-ascend", "-c", "user.email=rsi@localhost",
                 "commit", "-q", "--allow-empty", "-m", "remote snapshot",
             ])
+            self._run_local(["-C", str(staging), "config", "--local", "rsi.remoteSourceCommit", commit])
             if self.mirror_path.exists():
-                resolved = self.mirror_path.resolve()
-                if not resolved.is_relative_to(self.work_dir):
-                    raise WorktreeError(f"local mirror escapes the session work dir: {resolved}")
-                shutil.rmtree(resolved)
+                self._remove_local_mirror_tree(self.mirror_path)
             staging.replace(self.mirror_path)
         finally:
             if staging.exists():
-                shutil.rmtree(staging)
+                self._remove_local_mirror_tree(staging)
 
     def _sync_mirror(self, commit: str) -> None:
         """Clone if needed, then always fetch and detach at the requested commit."""
         if getattr(self.executor, "password_env", None):
-            self._sync_mirror_from_archive()
+            self._sync_mirror_from_archive(commit)
             return
         self.mirror_path.parent.mkdir(parents=True, exist_ok=True)
         if self.mirror_path.exists() and not (self.mirror_path / ".git").exists():
@@ -238,7 +292,7 @@ class RemoteWorktreeManager:
 
         try:
             self._remote(
-                ["git", "-C", self.checkout, "worktree", "add", "-b", branch, remote_path, "HEAD"],
+                ["git", "-C", self.checkout, "worktree", "add", "-b", branch, remote_path, commit],
                 "remote worktree creation",
             )
         except WorktreeError as exc:

@@ -10,7 +10,7 @@ from rsi_ascend.agents.mock import MockBackend
 from rsi_ascend.config import Config
 from rsi_ascend.loop import Coordinator
 from rsi_ascend.recipe_kb import RecipeIdentity, RecipeKB
-from rsi_ascend.state import KEEP, REVERT, STACK
+from rsi_ascend.state import KEEP, REVERT, STACK, StackStep
 from rsi_ascend.util import fingerprint
 
 
@@ -92,6 +92,23 @@ def score(cfg: Config, payload: dict) -> float:
 def best_and_worst_batch(cfg: Config) -> tuple[int, int]:
     scores = sorted((score(cfg, {"set_args": {"max-num-seqs": n}}), n) for n in range(64, 2048, 64))
     return scores[-1][1], scores[0][1]
+
+
+def test_incremental_worktrees_keep_the_previous_source_patch(tmp_path: Path, checkout: Path) -> None:
+    cfg = make_cfg(tmp_path, checkout, **{"objective.incremental_improvement": True})
+    coordinator = Coordinator(cfg, backend=MockBackend([]))
+    coordinator._components()
+    source = Path("vllm_ascend/ops/layer.py")
+    first, _ = coordinator._create_task_worktree("first")
+    patched = "def layer(x):\n    return x + 1\n"
+    (first / source).write_text(patched, encoding="utf-8")
+    coordinator.state.stack.append(StackStep("first", "source_patch", {"worktree": str(first)}, "fp", KEEP, 1.0))
+
+    next_tree, _ = coordinator._create_task_worktree("second")
+    assert (next_tree / source).read_text(encoding="utf-8") == patched
+    (next_tree / source).write_text("def layer(x):\n    return x + 2\n", encoding="utf-8")
+    coordinator._remove_task_worktree(next_tree)
+    assert (first / source).read_text(encoding="utf-8") == patched
 
 
 def test_full_offline_session_with_source_and_kernel_work(tmp_path: Path, checkout: Path, monkeypatch):

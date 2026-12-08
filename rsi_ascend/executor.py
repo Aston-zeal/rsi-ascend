@@ -74,6 +74,10 @@ class Executor:
         raise NotImplementedError
 
     # ----- HTTP -------------------------------------------------------------------------
+    def background_running(self, handle: dict[str, Any]) -> bool | None:
+        """Whether the launcher is alive, when the execution method can check."""
+        return None
+
     def http_get(self, url: str, *, timeout_s: float = 5.0) -> tuple[int, str]:
         """Return ``(status, body)``; status 0 means the endpoint could not be reached."""
         raise NotImplementedError
@@ -271,16 +275,23 @@ class SshExecutor(Executor):
         script_parts: list[str] = []
         if cwd:
             script_parts.append(f"cd {shlex.quote(cwd)}")
-        script_parts.append(
-            f"mkdir -p {shlex.quote(str(Path(log_path).parent))} && "
-            f"{render_env_prefix(env)}setsid nohup {body} > {remote_log} 2>&1 < /dev/null & echo $!"
-        )
+        script_parts.append(f"mkdir -p {shlex.quote(str(PurePosixPath(log_path).parent))}")
+        script_parts.append(f"{{ {render_env_prefix(env)}setsid nohup {body} > {remote_log} 2>&1 < /dev/null & echo $!; }}")
         script = " && ".join(script_parts)
         result = self.run("bash -lc " + shlex.quote(script))
         if not result.ok:
             raise ExecError(f"could not start background process over ssh: {result.stderr.strip()}")
         pid_text = result.stdout.strip().splitlines()[-1].strip() if result.stdout.strip() else "0"
-        return {"pid": int(pid_text) if pid_text.isdigit() else 0, "log_path": log_path, "command": body, "started": time.time()}
+        if not pid_text.isdigit() or int(pid_text) <= 0:
+            raise ExecError("SSH background launch did not return a valid process ID")
+        return {"pid": int(pid_text), "log_path": log_path, "command": body, "started": time.time()}
+
+    def background_running(self, handle: dict[str, Any]) -> bool | None:
+        pid = int(handle.get("pid", 0))
+        if pid <= 0:
+            return None
+        result = self.run(f"kill -0 {pid} 2>/dev/null", timeout_s=12)
+        return result.ok
 
     def stop_background(self, handle: dict[str, Any], *, grace_s: float = 15.0) -> None:
         pid = int(handle.get("pid", 0))

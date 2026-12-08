@@ -12,12 +12,14 @@ from .util import fmt_duration, write_json_atomic, write_text_atomic
 
 def build_summary(cfg: Config, state: SessionState, *, stop_reason: str | None) -> dict[str, Any]:
     metric = str(cfg.get("objective.primary_metric", "output_tps"))
-    baseline = state.baseline_record.primary(metric) if state.baseline_record else None
+    baseline_record = state.baseline_record
+    baseline = baseline_record.primary(metric) if baseline_record else None
     current = state.current_metric
     total_gain = None
     if baseline and current is not None:
         total_gain = (current - baseline) / baseline * 100.0
     last_step = state.stack[-1] if state.stack else None
+    final_record = state.current_record or {}
     accuracy_measured = bool(last_step and last_step.measurement is not None and last_step.measurement.accuracy is not None)
     return {
         "session_id": state.session_id,
@@ -32,6 +34,11 @@ def build_summary(cfg: Config, state: SessionState, *, stop_reason: str | None) 
         "baseline_accuracy": state.baseline_accuracy,
         "final_accuracy": state.current_accuracy,
         "final_accuracy_measured": accuracy_measured,
+        "baseline_accuracy_details": state.baseline_accuracy_details,
+        "final_accuracy_details": state.current_accuracy_details or final_record.get("accuracy_details"),
+        "baseline_metrics": baseline_record.median if baseline_record else {},
+        "final_metrics": final_record.get("median", {}),
+        "final_slo_ok": final_record.get("slo_ok"),
         "cycles": len(state.cycles),
         "attempts": len(state.attempts),
         "kept_steps": sum(1 for step in state.stack if step.verdict == KEEP),
@@ -73,11 +80,38 @@ def render_markdown(cfg: Config, state: SessionState, summary: dict[str, Any]) -
             f"- 主指标 `{metric}`：出厂基线 **{_fmt(summary['baseline'])}** → 最终 **{_fmt(summary['final'])}**"
             f"（{gain if gain is None else f'{gain:+.2f}'}%）"
         )
-        accuracy_note = "" if summary.get("final_accuracy_measured") else "（最终变更未单独测精度，沿用基线值）" if summary["final_accuracy"] is not None else ""
-        lines.append(f"- 精度：基线 {_fmt(summary['baseline_accuracy'], 4)}，最终 {_fmt(summary['final_accuracy'], 4)}{accuracy_note}（容差 {cfg.get('objective.accuracy.tolerance')}）")
+        if not summary.get("baseline_accuracy_details"):
+            accuracy_note = "" if summary.get("final_accuracy_measured") else "（最终变更未单独测精度，沿用基线值）" if summary["final_accuracy"] is not None else ""
+            lines.append(f"- 精度：基线 {_fmt(summary['baseline_accuracy'], 4)}，最终 {_fmt(summary['final_accuracy'], 4)}{accuracy_note}（容差 {cfg.get('objective.accuracy.tolerance')}）")
         lines.append(f"- 共 {summary['cycles']} 个迭代周期、{summary['attempts']} 次实验，保留 {summary['kept_steps']} 个变更，耗时 {fmt_duration(state.elapsed_charged_sec)}")
     lines.append(f"- 结束原因：{summary['stop_reason'] or '—'}")
     lines.append("")
+
+    baseline_metrics = summary.get("baseline_metrics") or {}
+    final_metrics = summary.get("final_metrics") or {}
+    if "qps_per_card" in baseline_metrics or "qps_per_card" in final_metrics:
+        lines.extend(["## PD 业务性能", "", "| 指标 | 基线 | 最终 |", "|---|---:|---:|"])
+        for field, label, digits in (
+            ("request_tps", "总 QPS（requests/s）", 4),
+            ("qps_per_card", "单卡 QPS（requests/s/card）", 4),
+            ("ttft_p50_ms", "TTFT p50（ms）", 2),
+            ("tpot_avg_ms", "TPOT avg（ms）", 2),
+        ):
+            lines.append(f"| {label} | {_fmt(baseline_metrics.get(field), digits)} | {_fmt(final_metrics.get(field), digits)} |")
+        lines.append("")
+        if summary.get("final_slo_ok") is not None:
+            lines.append("最终业务 SLO 已达标。" if summary["final_slo_ok"] else "当前保留的优化尚未达到全部业务 SLO。")
+            lines.append("")
+
+    baseline_details = summary.get("baseline_accuracy_details") or {}
+    final_details = summary.get("final_accuracy_details") or {}
+    if baseline_details or final_details:
+        lines.extend(["## 分项精度", "", "| 评测 | 基线 | 最终 | 允许下降 |", "|---|---:|---:|---:|"])
+        tolerances = cfg.get("objective.accuracy.tolerances") or {}
+        for name in sorted(baseline_details.keys() | final_details.keys()):
+            tolerance = tolerances.get(name, cfg.get("objective.accuracy.tolerance"))
+            lines.append(f"| {name} | {_fmt(baseline_details.get(name), 4)} | {_fmt(final_details.get(name), 4)} | {_fmt(tolerance, 4)} |")
+        lines.append("")
 
     lines.append("## 最终生效的配置")
     lines.append("")

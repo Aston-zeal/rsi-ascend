@@ -1,0 +1,15 @@
+# Reuse the locally configured Kimi route for rsi-ascend headless planners.
+- id: agent-default-model
+  config:
+    provider: api-key-z00937464
+    model: dashscope/kimi-k3.1-pro
+- id: llm-pi-ai
+  config:
+    providers:
+      api-key-z00937464:
+        apiKeyEnv: API_KEY_Z00937464_API_KEY
+        api: openai-completions
+        baseURL: https://st8tp3ajl0df3n8b8l8qu.apigateway-cn-beijing.volceapi.com/v1
+        models:
+          - id: dashscope/kimi-k3.1-pro
+            name: Kimi K3.1 Pro (DashScope)

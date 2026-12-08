@@ -40,6 +40,7 @@ class MeasurementRecord:
     unix: float | None = None
     error: str | None = None
     logs: dict[str, Any] | None = None  # local log-evidence index from LogCollector
+    accuracy_details: dict[str, float] | None = None
 
     def primary(self, metric: str) -> float | None:
         value = self.median.get(metric)
@@ -103,9 +104,11 @@ class SessionState:
     identity: dict[str, str] = field(default_factory=dict)
     baseline: dict | None = None
     baseline_accuracy: float | None = None
+    baseline_accuracy_details: dict[str, float] | None = None
     stack: list[StackStep] = field(default_factory=list)
     current_metric: float | None = None
     current_accuracy: float | None = None
+    current_accuracy_details: dict[str, float] | None = None
     current_record: dict | None = None  # measurement of the current validated stack
     attempts: list[AttemptRecord] = field(default_factory=list)
     profile: dict[str, Any] | None = None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -42,7 +43,7 @@ def _to_float(value: Any) -> float | None:
         number = float(str(value).replace(",", ""))
     except (TypeError, ValueError):
         return None
-    return number if number >= 0 else None
+    return number if math.isfinite(number) and number >= 0 else None
 
 
 def _to_count(value: Any) -> int | None:
@@ -79,15 +80,20 @@ def summarize_kernels(rows: list[dict], *, top_k: int, head_pct: float) -> dict[
             f"kernel rows need a name column and a total time column; columns are {list(columns.values())}"
         )
 
-    kernels: list[dict[str, Any]] = []
+    kernels: dict[str, dict[str, Any]] = {}
     for row in rows:
         time_us = _to_float(row.get(time_column))
         if row.get(name_column) is None or time_us is None:
             continue
-        kernels.append({"name": str(row[name_column]), "total_time_us": time_us, "count": _to_count(row.get(count_column))})
-    total_us = sum(kernel["total_time_us"] for kernel in kernels)
+        name = str(row[name_column])
+        kernel = kernels.setdefault(name, {"name": name, "total_time_us": 0.0, "count": None})
+        kernel["total_time_us"] += time_us
+        count = _to_count(row.get(count_column)) if count_column else None
+        if count is not None:
+            kernel["count"] = (kernel["count"] or 0) + count
+    total_us = sum(kernel["total_time_us"] for kernel in kernels.values())
     ranked = []
-    for kernel in sorted(kernels, key=lambda kernel: -kernel["total_time_us"]):
+    for kernel in sorted(kernels.values(), key=lambda kernel: -kernel["total_time_us"]):
         pct = kernel["total_time_us"] / total_us * 100.0 if total_us > 0 else 0.0
         ranked.append({"name": kernel["name"], "total_time_us": kernel["total_time_us"], "pct": pct, "count": kernel["count"]})
     heads = [
@@ -285,6 +291,10 @@ def make_profiler(cfg: Config, executor: Executor) -> Profiler | None:
 
             return RemoteTorchNpuProfiler(cfg, executor)
         return TorchNpuProfiler(cfg, executor)
+    if kind == "pd-torch-npu" and executor.kind == "ssh":
+        from .remote_profiler import RemotePdTorchNpuProfiler
+
+        return RemotePdTorchNpuProfiler(cfg, executor)
     if kind == "mock":
         return MockProfiler(cfg)
-    raise ValueError(f"profile.kind must be one of torch-npu, mock; got {kind!r}")
+    raise ValueError(f"unsupported profile.kind {kind!r} for executor {executor.kind!r}")

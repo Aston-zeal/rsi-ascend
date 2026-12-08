@@ -24,6 +24,7 @@ SERIES_SPECS = (
     ("tpot_avg", "TPOT avg", "tpot_avg_ms", "ms"),
     ("tpot_p50", "TPOT p50", "tpot_p50_ms", "ms"),
     ("qps", "QPS", "request_tps", "requests/s"),
+    ("qps_per_card", "单卡 QPS", "qps_per_card", "requests/s/card"),
 )
 
 
@@ -74,7 +75,7 @@ def build_visualization_data(state: SessionState, events: list[dict[str, Any]], 
             "reason": attempt.reason,
             "rule": attempt.rule,
             "value": value,
-            "metrics": {key: _record_value(candidate, key) for key, _label, field, _unit in SERIES_SPECS},
+            "metrics": {key: _record_value(candidate, field) for key, _label, field, _unit in SERIES_SPECS},
             "unix": attempt.unix,
             "logs": candidate.logs if candidate else None,
         }
@@ -207,6 +208,7 @@ __PNG_SECTION__
   <div class="card span6"><h2>TPOT avg</h2><div class="muted" id="series-tpot_avg-meta"></div><div class="chart-wrap" id="series-tpot_avg"></div></div>
   <div class="card span6"><h2>TPOT p50</h2><div class="muted" id="series-tpot_p50-meta"></div><div class="chart-wrap" id="series-tpot_p50"></div></div>
   <div class="card span12"><h2>QPS（requests/s）</h2><div class="muted" id="series-qps-meta"></div><div class="chart-wrap" id="series-qps"></div></div>
+  <div class="card span12" id="per-card-panel" hidden><h2>单卡 QPS（requests/s/card）</h2><div class="muted" id="series-qps_per_card-meta"></div><div class="chart-wrap" id="series-qps_per_card"></div></div>
   <div class="card span4"><h2>实验结果分布</h2><div id="status-chart"></div></div>
   <div class="card span12"><h2>阶段时间线</h2><div class="timeline" id="phase-timeline"></div><div class="legend" id="phase-legend" style="margin-top:10px"></div></div>
   <div class="card span12"><h2>实验明细</h2><div class="attempt-tools"><input id="attempt-search" placeholder="搜索实验 / 原因 / 类型"><select id="attempt-status"><option value="">全部状态</option></select></div><div style="overflow:auto"><table><thead><tr><th>编号</th><th>实验</th><th>类型</th><th>阶段</th><th>结果</th><th>收益</th><th>原因</th><th>日志</th></tr></thead><tbody id="attempts"></tbody></table></div></div>
@@ -222,19 +224,23 @@ const D=JSON.parse(document.getElementById('report-data').textContent);
 const $=id=>document.getElementById(id);
 const fmt=(v,d=2)=>v===null||v===undefined?'—':Number(v).toFixed(d);
 const esc=v=>String(v??'');
-function el(tag,attrs={},text){const n=document.createElement(tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);if(text!==undefined)n.textContent=text;return n}
+const metricDigits=D.metric==='qps_per_card'?4:2;
+const svgTags=new Set(['svg','line','text','polyline','circle','title']);
+function el(tag,attrs={},text){const n=svgTags.has(tag)?document.createElementNS('http://www.w3.org/2000/svg',tag):document.createElement(tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);if(text!==undefined)n.textContent=text;return n}
 $('session-meta').textContent=`${D.session_id} · ${D.model} · ${D.hardware} · ${D.framework_version||'unknown'} · ${D.precision||''}`;
 $('footer').textContent=`生成时间 ${D.generated_at} · 结束原因：${D.stop_reason||'—'} · 数据来自 state.json / events.jsonl`;
-const kpi=[['基线',fmt(D.baseline)],['最终',fmt(D.final)],['总收益',D.total_gain_pct===null?'—':`${D.total_gain_pct>=0?'+':''}${fmt(D.total_gain_pct)}%`],['实验数',D.attempt_count],['保留变更',D.kept_steps],['周期',D.cycles],['耗时',`${D.elapsed_min} min`]];
+const kpi=[['基线',fmt(D.baseline,metricDigits)],['最终',fmt(D.final,metricDigits)],['总收益',D.total_gain_pct===null?'—':`${D.total_gain_pct>=0?'+':''}${fmt(D.total_gain_pct)}%`],['实验数',D.attempt_count],['保留变更',D.kept_steps],['周期',D.cycles],['耗时',`${D.elapsed_min} min`]];
 for(const [label,value] of kpi){const card=el('div',{class:'card span3'});card.append(el('div',{class:'kpi-label'},label),el('div',{class:'kpi'+(label==='总收益'?(D.total_gain_pct>=0?' positive':' negative'):'')},String(value)));$('kpis').append(card)}
-function metricChart(){const root=$('metric-chart');root.replaceChildren();const pts=D.points;if(!pts.length){root.append(el('div',{class:'empty'},'没有可用测量点'));return}const W=820,H=300,P=46;const values=pts.map(p=>p.value);let lo=Math.min(...values),hi=Math.max(...values);if(lo===hi){lo-=1;hi+=1}const x=i=>P+(W-2*P)*(pts.length===1?0.5:i/(pts.length-1));const y=v=>P+(H-2*P)*(hi-v)/(hi-lo);const svg=el('svg',{viewBox:`0 0 ${W} ${H}`,role:'img','aria-label':'主指标变化'});
-for(let i=0;i<=4;i++){const yy=P+(H-2*P)*i/4;svg.append(el('line',{x1:P,x2:W-P,y1:yy,y2:yy,stroke:'#26344b'}));svg.append(el('text',{x:6,y:yy+4,fill:'#94a3b8','font-size':11},fmt(hi-(hi-lo)*i/4,0)))}
+function metricChart(){const root=$('metric-chart');root.replaceChildren();const pts=D.points;if(!pts.length){root.append(el('div',{class:'empty'},'没有可用测量点'));return}const W=820,H=300,P=46;const values=pts.map(p=>p.value);let lo=Math.min(...values),hi=Math.max(...values);if(lo===hi){const step=metricDigits===4?Math.max(Math.abs(hi)*0.1,0.0001):1;lo=Math.max(0,lo-step);hi+=step}const x=i=>P+(W-2*P)*(pts.length===1?0.5:i/(pts.length-1));const y=v=>P+(H-2*P)*(hi-v)/(hi-lo);const svg=el('svg',{viewBox:`0 0 ${W} ${H}`,role:'img','aria-label':'主指标变化'});
+for(let i=0;i<=4;i++){const yy=P+(H-2*P)*i/4;svg.append(el('line',{x1:P,x2:W-P,y1:yy,y2:yy,stroke:'#26344b'}));svg.append(el('text',{x:6,y:yy+4,fill:'#94a3b8','font-size':11},fmt(hi-(hi-lo)*i/4,metricDigits===4?4:0)))}
 svg.append(el('polyline',{points:pts.map((p,i)=>`${x(i)},${y(p.value)}`).join(' '),fill:'none',stroke:'#67e8f9','stroke-width':2.5}));
-pts.forEach((p,i)=>{const c=el('circle',{cx:x(i),cy:y(p.value),r:6,fill:p.status==='REVERT'?'#fb7185':p.status==='STACK'?'#fbbf24':'#34d399',stroke:'#0b1220','stroke-width':2});c.append(el('title',{},`${p.label} · ${p.name}\n${fmt(p.value)} · ${p.status}`));svg.append(c);if(pts.length<=12||i%Math.ceil(pts.length/12)===0)svg.append(el('text',{x:x(i),y:H-10,fill:'#94a3b8','font-size':10,'text-anchor':'middle'},p.label))});root.append(svg);const legend=$('chart-legend');for(const [name,color] of [['KEEP','#34d399'],['STACK','#fbbf24'],['REVERT','#fb7185']]){const item=el('span',{},'');item.append(el('span',{class:'dot',style:`background:${color}`}),document.createTextNode(name));legend.append(item)}}metricChart();
-function seriesChart(key){const spec=D.series[key],root=$(`series-${key}`),meta=$(`series-${key}-meta`);const pts=spec.points;root.replaceChildren();if(!pts.length){root.append(el('div',{class:'empty'},'未采集该指标'));meta.textContent='';return}const first=pts[0].value,last=pts[pts.length-1].value;meta.textContent=`${spec.unit} · 基线 ${fmt(first)} → 最新 ${fmt(last)}${first?`（${last>=first?'+':''}${fmt((last-first)/first*100)}%）`:''}`;
-const W=640,H=260,P=46,values=pts.map(p=>p.value);let lo=Math.min(...values),hi=Math.max(...values);if(lo===hi){lo=Math.max(0,lo-1);hi+=1}const x=i=>P+(W-2*P)*(pts.length===1?0.5:i/(pts.length-1));const y=v=>P+(H-2*P)*(hi-v)/(hi-lo);const svg=el('svg',{viewBox:`0 0 ${W} ${H}`,role:'img','aria-label':spec.label});for(let i=0;i<=4;i++){const yy=P+(H-2*P)*i/4;svg.append(el('line',{x1:P,x2:W-P,y1:yy,y2:yy,stroke:'#26344b'}));svg.append(el('text',{x:4,y:yy+4,fill:'#94a3b8','font-size':10},fmt(hi-(hi-lo)*i/4,1)))}svg.append(el('polyline',{points:pts.map((p,i)=>`${x(i)},${y(p.value)}`).join(' '),fill:'none',stroke:'#67e8f9','stroke-width':2.5}));
-pts.forEach((p,i)=>{(p.rounds||[]).forEach((v,j)=>{const jitter=(j-((p.rounds.length-1)/2))*5;const dot=el('circle',{cx:x(i)+jitter,cy:y(v),r:3,fill:'#94a3b8',opacity:.4});dot.append(el('title',{},`${p.label} 第${j+1}次测量：${fmt(v)} ${spec.unit}`));svg.append(dot)});const c=el('circle',{cx:x(i),cy:y(p.value),r:5,fill:p.status==='REVERT'?'#fb7185':p.status==='STACK'?'#fbbf24':'#34d399',stroke:'#0b1220','stroke-width':2});c.append(el('title',{},`${p.label} · ${p.name}\n中位数 ${fmt(p.value)} ${spec.unit}\n${p.status}`));svg.append(c);svg.append(el('text',{x:x(i),y:H-8,fill:'#94a3b8','font-size':9,'text-anchor':'middle'},p.label))});root.append(svg)}
-['ttft_avg','ttft_p50','tpot_avg','tpot_p50','qps'].forEach(seriesChart);
+pts.forEach((p,i)=>{const c=el('circle',{cx:x(i),cy:y(p.value),r:6,fill:p.status==='REVERT'?'#fb7185':p.status==='STACK'?'#fbbf24':'#34d399',stroke:'#0b1220','stroke-width':2});c.append(el('title',{},`${p.label} · ${p.name}\n${fmt(p.value,metricDigits)} · ${p.status}`));svg.append(c);if(pts.length<=12||i%Math.ceil(pts.length/12)===0)svg.append(el('text',{x:x(i),y:H-10,fill:'#94a3b8','font-size':10,'text-anchor':'middle'},p.label))});root.append(svg);const legend=$('chart-legend');for(const [name,color] of [['KEEP','#34d399'],['STACK','#fbbf24'],['REVERT','#fb7185']]){const item=el('span',{},'');item.append(el('span',{class:'dot',style:`background:${color}`}),document.createTextNode(name));legend.append(item)}}metricChart();
+function seriesChart(key){const spec=D.series[key],root=$(`series-${key}`),meta=$(`series-${key}-meta`);const pts=spec.points;root.replaceChildren();if(!pts.length){root.append(el('div',{class:'empty'},'未采集该指标'));meta.textContent='';return}const first=pts[0].value,last=pts[pts.length-1].value,digits=key==='qps_per_card'?4:2;meta.textContent=`${spec.unit} · 基线 ${fmt(first,digits)} → 最新 ${fmt(last,digits)}${first?`（${last>=first?'+':''}${fmt((last-first)/first*100)}%）`:''}`;
+const W=640,H=260,P=58,values=pts.flatMap(p=>[p.value,...(p.rounds||[])]);let lo=Math.min(...values),hi=Math.max(...values);if(lo===hi){const step=digits===4?Math.max(Math.abs(hi)*0.1,0.0001):1;lo=Math.max(0,lo-step);hi+=step}const x=i=>P+(W-2*P)*(pts.length===1?0.5:i/(pts.length-1));const y=v=>P+(H-2*P)*(hi-v)/(hi-lo);const svg=el('svg',{viewBox:`0 0 ${W} ${H}`,role:'img','aria-label':spec.label});for(let i=0;i<=4;i++){const yy=P+(H-2*P)*i/4;svg.append(el('line',{x1:P,x2:W-P,y1:yy,y2:yy,stroke:'#26344b'}));svg.append(el('text',{x:4,y:yy+4,fill:'#94a3b8','font-size':10},fmt(hi-(hi-lo)*i/4,digits===4?4:1)))}svg.append(el('polyline',{points:pts.map((p,i)=>`${x(i)},${y(p.value)}`).join(' '),fill:'none',stroke:'#67e8f9','stroke-width':2.5}));
+pts.forEach((p,i)=>{(p.rounds||[]).forEach((v,j)=>{const jitter=(j-((p.rounds.length-1)/2))*5;const dot=el('circle',{cx:x(i)+jitter,cy:y(v),r:3,fill:'#94a3b8',opacity:.4});dot.append(el('title',{},`${p.label} 第${j+1}次测量：${fmt(v,digits)} ${spec.unit}`));svg.append(dot)});const c=el('circle',{cx:x(i),cy:y(p.value),r:5,fill:p.status==='REVERT'?'#fb7185':p.status==='STACK'?'#fbbf24':'#34d399',stroke:'#0b1220','stroke-width':2});c.append(el('title',{},`${p.label} · ${p.name}\n中位数 ${fmt(p.value,digits)} ${spec.unit}\n${p.status}`));svg.append(c);svg.append(el('text',{x:x(i),y:H-8,fill:'#94a3b8','font-size':9,'text-anchor':'middle'},p.label))});root.append(svg)}
+const perCard=D.series.qps_per_card.points.length>0||D.metric==='qps_per_card';
+$('per-card-panel').hidden=!perCard;
+['ttft_avg','ttft_p50','tpot_avg','tpot_p50','qps',...(perCard?['qps_per_card']:[])].forEach(seriesChart);
 function statusChart(){const root=$('status-chart');const entries=Object.entries(D.status_counts);if(!entries.length){root.append(el('div',{class:'empty'},'没有实验'));return}const colors={KEEP:'#34d399',STACK:'#fbbf24',REVERT:'#fb7185',DENIED:'#f59e0b',ERROR:'#fb7185',INFO:'#94a3b8'};for(const [status,count] of entries){const row=el('div',{class:'bar-row'});row.append(el('span',{},status),el('strong',{},String(count)));const track=el('div',{class:'bar-track'});track.append(el('div',{class:'bar-fill',style:`width:${count/Math.max(...entries.map(e=>e[1]))*100}%;background:${colors[status]||'#94a3b8'}`}));row.append(track);root.append(row)}}statusChart();
 function phases(){const root=$('phase-timeline');if(!D.phases.length){root.append(el('div',{class:'empty'},'没有阶段记录'));return}const total=D.phases.reduce((a,p)=>a+p.duration_s,0)||1;D.phases.forEach(p=>{const width=Math.max(5,p.duration_s/total*100);const node=el('div',{class:'phase',style:`background:${p.color};flex:${width} 1 0`,title:`${p.phase} · ${fmt(p.duration_s,2)}s\n${p.reason||''}`});node.append(el('strong',{},p.phase),el('small',{},`${fmt(p.duration_s,2)}s`));root.append(node)});const legend=$('phase-legend');D.phases.forEach(p=>{const item=el('span',{},'');item.append(el('span',{class:'dot',style:`background:${p.color}`}),document.createTextNode(`${p.phase} (C${p.cycle})`));legend.append(item)})}phases();
 function logCell(a){if(!a.logs)return '—';return `${a.logs.collected||0} 采集 / ${a.logs.failed||0} 失败`}
@@ -248,7 +254,7 @@ function events(){const root=$('events');if(!D.events.length){root.append(el('di
     if png_base64:
         png_section = (
             '<section class="card" style="margin-top:16px"><h2>统计图总览</h2>'
-            '<div class="muted" style="margin-bottom:12px">内嵌 PNG：TTFT avg/p50、TPOT avg/p50、QPS；下方为交互式图表。</div>'
+            '<div class="muted" style="margin-bottom:12px">内嵌 PNG：TTFT、TPOT、总 QPS 及有记录时的单卡 QPS。</div>'
             f'<img src="data:image/png;base64,{png_base64}" alt="TTFT / TPOT / QPS 调优统计图" '
             'style="display:block;width:100%;height:auto;border-radius:10px">'
             '</section>'

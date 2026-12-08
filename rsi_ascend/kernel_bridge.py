@@ -24,6 +24,7 @@ from .util import write_json_atomic, write_text_atomic
 CANNBOT_KERNEL_SKILLS: tuple[str, ...] = (
     "triton-latency-optimizer",
     "triton-verifier",
+    "triton-op-verifier",
     "triton-precision-debug",
     "triton-simulator-optimizer",
     "triton-mfu-analyzer",

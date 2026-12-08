@@ -84,6 +84,25 @@ def value_after(argv: list[str], flag: str) -> str:
     return argv[argv.index(flag) + 1]
 
 
+def test_fresh_launch_rejects_an_existing_health_endpoint(tmp_path: Path) -> None:
+    executor = FakeExecutor(statuses=[200])
+    cfg = make_cfg(server={"ready_log_marker": "PD service ready:"})
+    launcher = VllmServerLauncher(cfg, executor, poll_interval_s=0)
+    with pytest.raises(ServerLaunchError, match="already answers"):
+        launcher.start(STACK, log_dir=str(tmp_path))
+    assert executor.started == []
+
+
+def test_fresh_launch_requires_its_own_ready_log(tmp_path: Path) -> None:
+    executor = FakeExecutor(statuses=[0, 200], on_start=write_log("Another PD launcher holds the lock."))
+    cfg = make_cfg(server={"ready_log_marker": "PD service ready:", "launch_timeout_s": 0})
+    launcher = VllmServerLauncher(cfg, executor, poll_interval_s=0)
+    with pytest.raises(ServerLaunchError, match="did not become healthy") as failure:
+        launcher.start(STACK, log_dir=str(tmp_path))
+    assert "Another PD launcher" in failure.value.log_tail
+    assert len(executor.stopped) == 1
+
+
 def write_log(text: str) -> Callable[[str], None]:
     """An ``on_start`` hook that writes ``text`` to the server log, as a real server would."""
 

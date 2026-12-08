@@ -40,7 +40,7 @@ def test_password_ssh_mirror_uses_remote_archive_and_creates_local_git_checkout(
     })
     manager = RemoteWorktreeManager(cfg, executor, tmp_path)
     manager._sync_mirror("deadbeef")
-    assert executor.commands == [["git", "-C", "/opt/vllm-ascend", "archive", "--format=tar", "HEAD"]]
+    assert executor.commands == [["git", "-C", "/opt/vllm-ascend", "archive", "--format=tar", "deadbeef"]]
     assert (manager.mirror_path / "vllm_ascend/ops/layer.py").read_text(encoding="utf-8") == "def layer(x):\n    return x\n"
     assert (manager.mirror_path / ".git").exists()
     assert manager.local_config().get("framework.checkout") == str(manager.mirror_path)

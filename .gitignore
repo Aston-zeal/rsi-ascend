@@ -14,6 +14,10 @@ sessions/
 
 # Secrets and local settings
 .env
+
+# Local handoff exports may contain full conversations and credentials
+handoff/
+
 target*.yaml
 target*.json
 !target.example.yaml

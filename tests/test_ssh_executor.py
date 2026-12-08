@@ -35,6 +35,21 @@ def test_remote_text_is_read_through_the_executor():
     assert seen == [["cat", "/work/result.json"]]
 
 
+def test_background_log_parent_uses_posix_path_on_windows():
+    executor = SshExecutor("ascend", remote_root="/work")
+    seen = []
+
+    def fake_run(command, **kwargs):
+        seen.append(command)
+        return CommandResult("background", 0, "12345\n", "", 0.1)
+
+    executor.run = fake_run  # type: ignore[method-assign]
+    handle = executor.start_background("vllm serve m", log_path="/work/rsi/logs/server.log")
+    assert handle["pid"] == 12345
+    assert "mkdir -p /work/rsi/logs" in seen[0]
+    assert "\\\\" not in seen[0]
+
+
 def test_make_executor_passes_local_and_remote_roots(tmp_path):
     cfg = Config({
         "session": {"work_dir": str(tmp_path)},

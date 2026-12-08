@@ -15,6 +15,7 @@ def measurement(value: float, label: str) -> MeasurementRecord:
         {
             "output_tps": value,
             "request_tps": value / 10,
+            "qps_per_card": value / 160,
             "ttft_avg_ms": 100.0,
             "ttft_p50_ms": 90.0,
             "tpot_avg_ms": 20.0,
@@ -52,6 +53,8 @@ def test_data_model_contains_points_attempts_phases_and_kernels():
     assert data["series"]["ttft_p50"]["points"][0]["value"] == 90.0
     assert data["series"]["qps"]["points"][1]["value"] == 10.5
     assert data["series"]["qps"]["points"][1]["rounds"] == [10.5]
+    assert data["series"]["qps_per_card"]["points"][1]["value"] == 105.0 / 160
+    assert data["attempts"][0]["metrics"]["qps_per_card"] == 105.0 / 160
     assert data["events"][0]["event"] == "judged"
 
 
@@ -63,6 +66,7 @@ def test_html_is_self_contained_and_escapes_script_breakout():
     assert '<script>alert("x")</script>' not in html
     assert "https://" not in html  # no external resources
     assert "RSI Ascend" in html
+    assert 'id="series-qps_per_card"' in html
 
 
 def test_write_visualization_from_recorded_files(tmp_path: Path):

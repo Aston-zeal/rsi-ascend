@@ -39,7 +39,7 @@ def _load_data(work_dir: Path) -> dict[str, Any]:
 
 
 def render_metric_png(data: dict[str, Any], out: Path | str) -> Path:
-    """Render the five metric series into one PNG and return its path."""
+    """Render the metric series into one PNG and return its path."""
     try:
         from PIL import Image, ImageDraw
     except ImportError as exc:  # pragma: no cover - depends on the environment
@@ -70,29 +70,36 @@ def render_metric_png(data: dict[str, Any], out: Path | str) -> Path:
         ("tpot_p50", 830, 460, 720, 300, "#f472b6"),
         ("qps", 50, 780, 1500, 350, "#34d399"),
     ]
+    series_data = data.get("series", {})
+    per_card = bool(series_data.get("qps_per_card", {}).get("points")) or data.get("metric") == "qps_per_card"
+    if per_card:
+        specs[-1] = ("qps", 50, 780, 720, 350, "#34d399")
+        specs.append(("qps_per_card", 830, 780, 720, 350, "#67e8f9"))
 
     for key, x, y, panel_w, panel_h, color in specs:
-        series = data.get("series", {}).get(key, {})
+        series = series_data.get(key, {})
         points = series.get("points", [])
         draw.rounded_rectangle((x, y, x + panel_w, y + panel_h), radius=16, fill="#111b2e", outline="#26344b")
-        label = series.get("label", key)
+        label = "QPS per card" if key == "qps_per_card" else series.get("label", key)
         unit = series.get("unit", "")
+        digits = 4 if key == "qps_per_card" else 2
         draw.text((x + 24, y + 18), label, font=heading, fill="#e5edf8")
         if points:
             first, latest = points[0]["value"], points[-1]["value"]
             delta = ((latest - first) / first * 100) if first else 0.0
-            draw.text((x + 24, y + 49), f"{first:.2f} -> {latest:.2f} {unit} ({delta:+.2f}%)", font=small, fill="#94a3b8")
+            draw.text((x + 24, y + 49), f"{first:.{digits}f} -> {latest:.{digits}f} {unit} ({delta:+.2f}%)", font=small, fill="#94a3b8")
         else:
             draw.text((x + 24, y + 49), "not collected", font=small, fill="#94a3b8")
             continue
 
         left, top = x + 62, y + 88
         right, bottom = x + panel_w - 26, y + panel_h - 48
-        values = [point["value"] for point in points]
+        values = [value for point in points for value in (point["value"], *(point.get("rounds") or []))]
         low, high = min(values), max(values)
         if low == high:
-            low = max(0.0, low - 1.0)
-            high += 1.0
+            step = max(abs(high) * 0.1, 0.0001) if key == "qps_per_card" else 1.0
+            low = max(0.0, low - step)
+            high += step
         padding = (high - low) * 0.10
         low = max(0.0, low - padding)
         high += padding
@@ -107,7 +114,8 @@ def render_metric_png(data: dict[str, Any], out: Path | str) -> Path:
             yy = top + (bottom - top) * tick / 4
             draw.line((left, yy, right, yy), fill="#26344b", width=1)
             value = high - (high - low) * tick / 4
-            draw.text((x + 8, yy - 8), f"{value:.1f}", font=small, fill="#94a3b8")
+            tick_digits = digits if key == "qps_per_card" else 1
+            draw.text((x + 8, yy - 8), f"{value:.{tick_digits}f}", font=small, fill="#94a3b8")
 
         line_points = [(px(index), py(point["value"])) for index, point in enumerate(points)]
         if len(line_points) > 1:

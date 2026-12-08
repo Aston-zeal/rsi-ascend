@@ -52,10 +52,27 @@ DEFAULTS: dict[str, Any] = {
         "prefix_len": 0,
         "max_concurrency": None,
     },
-    "slo": {"ttft_p99_ms": None, "tpot_p99_ms": None, "e2el_p99_ms": None},
+    "slo": {
+        "ttft_p99_ms": None,
+        "tpot_p99_ms": None,
+        "e2el_p99_ms": None,
+        "ttft_p50_ms": None,
+        "tpot_avg_ms": None,
+        "min_qps_per_card": None,
+    },
     "objective": {
-        "primary_metric": "output_tps",  # output_tps | request_tps | request_goodput
-        "accuracy": {"enabled": True, "kind": None, "command": None, "tolerance": 0.05},
+        "primary_metric": "output_tps",  # output_tps | request_tps | request_goodput | qps_per_card
+        "incremental_improvement": False,
+        "accuracy": {
+            "enabled": True,
+            "kind": None,  # command | command-suite | mock
+            "command": None,
+            "commands": None,
+            "tolerance": 0.05,
+            "tolerances": {},
+            "timeout_s": 7200,
+            "skip_when_slo_fails": False,
+        },
     },
     "measurement": {
         "warmup_rounds": 1,
@@ -118,8 +135,18 @@ DEFAULTS: dict[str, Any] = {
         "profiler_config": '{"profiler":"torch","torch_profiler_dir":"./vllm_profile"}',
         # Optional PD component endpoints: [{name: prefill, url: "http://..."}, ...].
         "readiness": [],
+        # Total devices used by the complete PD service; required for qps_per_card.
+        "total_cards": None,
     },
-    "bench": {"kind": "vllm-bench-serve", "command": None, "vllm_bench": "vllm bench serve", "timeout_s": 3600},
+    "bench": {
+        "kind": "vllm-bench-serve",
+        "command": None,
+        "vllm_bench": "vllm bench serve",
+        "timeout_s": 3600,
+        "business_mm_script": "/data/rsi-ascend/scripts/business_mm_bench.py",
+        "business_mm_requests": None,
+        "business_mm_stage_metrics": False,
+    },
     "profile": {"enabled": True, "kind": "torch-npu", "top_k": 15, "head_pct": 5.0, "analyse_timeout_s": 1800},
     "probe": {"kind": "auto"},  # auto | mock
     # PD separation: every component must be ready before warm-up or measurement.
@@ -145,6 +172,7 @@ DEFAULTS: dict[str, Any] = {
         "backend": "dsh",  # dsh | claude-code | codex | mock
         "command": None,
         "model": None,
+        "patch": None,  # optional extra DSH profile patch for a configured local model route
         "turn_timeout_s": 900,
         "planner_permission": "read-only",
         "specialist_permission": "workspace-write",
@@ -259,8 +287,8 @@ class Config:
             except ConfigError as exc:
                 problems.append(str(exc))
         metric = self.get("objective.primary_metric")
-        if metric not in ("output_tps", "request_tps", "request_goodput"):
-            problems.append(f"objective.primary_metric `{metric}` is not one of output_tps, request_tps, request_goodput")
+        if metric not in ("output_tps", "request_tps", "request_goodput", "qps_per_card"):
+            problems.append(f"objective.primary_metric `{metric}` is not one of output_tps, request_tps, request_goodput, qps_per_card")
         if int(self.get("measurement.repeats", 0)) < 1:
             problems.append("measurement.repeats must be at least 1")
         if int(self.get("session.budget_minutes", 0)) <= 0:
@@ -296,10 +324,19 @@ class Config:
             problems.append("agent.backend must be one of dsh, claude-code, codex, mock")
         if self.get("server.kind") not in ("vllm", "mock"):
             problems.append("server.kind must be one of vllm, mock")
-        if self.get("bench.kind") not in ("vllm-bench-serve", "aisbench", "mock"):
-            problems.append("bench.kind must be one of vllm-bench-serve, aisbench, mock")
-        if self.get("profile.kind") not in ("torch-npu", "mock"):
-            problems.append("profile.kind must be one of torch-npu, mock")
+        if self.get("bench.kind") not in ("vllm-bench-serve", "aisbench", "business-mm", "mock"):
+            problems.append("bench.kind must be one of vllm-bench-serve, aisbench, business-mm, mock")
+        if self.get("bench.kind") == "business-mm" and not self.get("bench.business_mm_requests"):
+            problems.append("bench.kind=business-mm requires bench.business_mm_requests")
+        if self.get("objective.primary_metric") == "qps_per_card" and not self.get("server.total_cards"):
+            problems.append("objective.primary_metric=qps_per_card requires server.total_cards")
+        if self.get("profile.kind") not in ("torch-npu", "pd-torch-npu", "mock"):
+            problems.append("profile.kind must be one of torch-npu, pd-torch-npu, mock")
+        if self.get("profile.kind") == "pd-torch-npu":
+            if self.get("executor.kind") != "ssh" or self.get("bench.kind") != "business-mm":
+                problems.append("pd-torch-npu requires SSH and a business-mm workload")
+            if not self.get("profile.pd_container"):
+                problems.append("pd-torch-npu requires profile.pd_container")
         if self.get("probe.kind") not in ("auto", "mock"):
             problems.append("probe.kind must be one of auto, mock")
         if self.get("levers.kernel") and self.get("cannbot.kernel_backend") not in (

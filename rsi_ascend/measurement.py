@@ -7,10 +7,11 @@ and accuracy gates, and only then decides whether a candidate stays.
 
 from __future__ import annotations
 
+import math
 import statistics
 import time
-from collections.abc import Callable
-from dataclasses import dataclass, fields
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from .util import fingerprint
 METRIC_KEYS = (
     "output_tps",
     "request_tps",
+    "qps_per_card",
     "request_goodput",
     "ttft_p99_ms",
     "tpot_p99_ms",
@@ -54,6 +56,7 @@ class BenchMetrics:
     success_rate: float | None = None
     completed: int | None = None
     duration_s: float = 0.0
+    qps_per_card: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {f.name: getattr(self, f.name) for f in fields(self)}
@@ -106,6 +109,67 @@ def gain_pct(value: float | None, reference: float | None) -> float | None:
     return (value - reference) / reference * 100.0
 
 
+def _normalize_accuracy_details(scores: Mapping[Any, Any]) -> dict[str, float]:
+    """Convert suite scores to finite floats without ever coercing the mapping itself."""
+    normalized: dict[str, float] = {}
+    for benchmark, value in scores.items():
+        name = str(benchmark)
+        if isinstance(value, bool):
+            raise AccuracyError(f"accuracy benchmark {name!r} returned a non-numeric score")
+        try:
+            score = float(value)
+        except (TypeError, ValueError) as exc:
+            raise AccuracyError(f"accuracy benchmark {name!r} returned a non-numeric score") from exc
+        if not math.isfinite(score):
+            raise AccuracyError(f"accuracy benchmark {name!r} returned a non-finite score")
+        normalized[name] = score
+    return normalized
+
+
+def accuracy_suite_benchmarks(cfg: Config) -> tuple[str, ...]:
+    """Expected benchmark names when the enabled accuracy configuration declares a suite."""
+    if not cfg.get("objective.accuracy.enabled", True):
+        return ()
+    commands = cfg.get("objective.accuracy.commands")
+    if not isinstance(commands, dict):
+        return ()
+    return tuple(str(name) for name in commands)
+
+
+def accuracy_suite_problem(
+    cfg: Config,
+    candidate: Mapping[str, float] | None,
+    reference: Mapping[str, float] | None,
+    *,
+    required: bool,
+) -> str | None:
+    """Return the first suite-gate failure, or ``None`` when every required benchmark passes."""
+    expected = accuracy_suite_benchmarks(cfg)
+    if not expected:
+        return None
+    if candidate is None:
+        return "accuracy gate required but no accuracy suite was measured" if required else None
+    tolerances = cfg.get("objective.accuracy.tolerances")
+    if not isinstance(tolerances, dict):
+        tolerances = {}
+    default_tolerance = cfg.get("objective.accuracy.tolerance", 0.05)
+    for benchmark in expected:
+        if reference is None or benchmark not in reference:
+            return f"accuracy baseline is missing benchmark {benchmark!r}"
+        if benchmark not in candidate:
+            if required:
+                return f"accuracy gate required but benchmark {benchmark!r} was not measured"
+            continue
+        configured_tolerance = tolerances.get(benchmark)
+        if configured_tolerance is None:
+            configured_tolerance = default_tolerance
+        tolerance = float(configured_tolerance)
+        drop = reference[benchmark] - candidate[benchmark]
+        if drop > tolerance:
+            return f"accuracy benchmark {benchmark!r} dropped by {drop:.3f} (tolerance {tolerance:.3f})"
+    return None
+
+
 def _rounds_overlap(candidate: MeasurementRecord, reference: MeasurementRecord | None, metric: str) -> bool | None:
     """True when the round ranges of candidate and reference overlap (cannot separate them).
 
@@ -121,6 +185,52 @@ def _rounds_overlap(candidate: MeasurementRecord, reference: MeasurementRecord |
     return max(cand) >= min(ref) and max(ref) >= min(cand)
 
 
+SLO_METRICS = {
+    "ttft_p99_ms": "ttft_p99_ms",
+    "tpot_p99_ms": "tpot_p99_ms",
+    "e2el_p99_ms": "e2el_p99_ms",
+    "ttft_p50_ms": "ttft_p50_ms",
+    "tpot_avg_ms": "tpot_avg_ms",
+    "min_qps_per_card": "qps_per_card",
+}
+
+
+def _incremental_performance(
+    cfg: Config, candidate: MeasurementRecord, reference: MeasurementRecord | None, policy_gain: float, cycle: int,
+) -> Decision:
+    for row in candidate.rounds or [candidate.median]:
+        if row.get("success_rate") != 1.0:
+            return Decision(REVERT, policy_gain, "every benchmark round must complete all requests successfully")
+    if reference is None:
+        return Decision(REVERT, policy_gain, "incremental tuning requires a measured reference")
+    if candidate.slo_ok is True and reference.slo_ok is False:
+        return Decision(KEEP, policy_gain, "all final business SLOs are met")
+    primary = str(cfg.get("objective.primary_metric", "output_tps"))
+    directions = {primary: 1}
+    for limit, metric in SLO_METRICS.items():
+        if isinstance(cfg.get(f"slo.{limit}"), (int, float)):
+            directions[metric] = 1 if limit == "min_qps_per_card" else -1
+    noise = float(cfg.get("measurement.noise_pct", 3.0))
+    threshold = keep_threshold_pct(cfg, cycle)
+    improvements = []
+    for metric, direction in directions.items():
+        value = candidate.median.get(metric)
+        baseline = reference.median.get(metric)
+        if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in (value, baseline)):
+            return Decision(REVERT, policy_gain, f"incremental comparison is missing a valid `{metric}`")
+        gain = gain_pct(value, baseline)
+        if gain is None:
+            return Decision(REVERT, policy_gain, f"incremental comparison needs a positive reference for `{metric}`")
+        improvement = direction * gain
+        if improvement < -noise:
+            return Decision(REVERT, policy_gain, f"`{metric}` regressed by {-improvement:.2f}% beyond the {noise:g}% noise band")
+        if improvement > threshold and (improvement > noise or _rounds_overlap(candidate, reference, metric) is False):
+            improvements.append(f"`{metric}` improved by {improvement:.2f}%")
+    if improvements:
+        return Decision(KEEP, policy_gain, ", ".join(improvements))
+    return Decision(REVERT, policy_gain, "no target metric showed a measurable improvement")
+
+
 def decide(
     cfg: Config,
     candidate: MeasurementRecord,
@@ -130,6 +240,7 @@ def decide(
     reference_accuracy: float | None,
     cycle: int,
     accuracy_required: bool = False,
+    reference_accuracy_details: dict[str, float] | None = None,
 ) -> Decision:
     """Judge a measured candidate against the reference it was built on.
 
@@ -146,9 +257,18 @@ def decide(
     if gain is None:
         return Decision(REVERT, 0.0, f"primary metric `{metric}` is missing from the measurement")
 
-    if candidate.slo_ok is False:
+    incremental = cfg.get("objective.incremental_improvement", False)
+    if candidate.slo_ok is False and not incremental:
         return Decision(REVERT, gain, "SLO violated (latency target or request success)")
     tolerance = float(cfg.get("objective.accuracy.tolerance", 0.05))
+    suite_problem = accuracy_suite_problem(
+        cfg,
+        candidate.accuracy_details,
+        reference_accuracy_details,
+        required=True,
+    )
+    if suite_problem is not None:
+        return Decision(REVERT, gain, suite_problem)
     if cfg.get("objective.accuracy.enabled", True) and reference_accuracy is not None:
         if candidate.accuracy is None and accuracy_required:
             return Decision(REVERT, gain, "accuracy gate required but no accuracy was measured")
@@ -158,6 +278,9 @@ def decide(
                 gain,
                 f"accuracy dropped by {reference_accuracy - candidate.accuracy:.3f} (tolerance {tolerance:.3f})",
             )
+
+    if incremental:
+        return _incremental_performance(cfg, candidate, reference_record, gain, cycle)
 
     noise = float(cfg.get("measurement.noise_pct", 3.0))
     threshold = keep_threshold_pct(cfg, cycle)
@@ -196,21 +319,42 @@ class Measurer:
         self.cfg = cfg
         self.executor = executor
         self.bench = bench  # run_round(label, *, stack_fingerprint, out_dir) -> BenchMetrics
-        self.accuracy = accuracy  # run(*, stack_fingerprint, out_dir) -> float, or None
+        self.accuracy = accuracy  # run(*, stack_fingerprint, out_dir) -> float | dict[str, float], or None
         self.launcher = launcher  # start(stack_config, *, log_dir) -> handle with stop()
         self.log = log
         from .evidence import LogCollector
 
         self.logs = LogCollector(cfg, executor)
 
+    def _with_qps_per_card(self, metrics: BenchMetrics) -> BenchMetrics:
+        """Derive service throughput per card only from the explicit PD card count."""
+        total_cards = self.cfg.get("server.total_cards")
+        if (
+            metrics.request_tps is not None
+            and isinstance(total_cards, int)
+            and not isinstance(total_cards, bool)
+            and total_cards > 0
+        ):
+            return replace(metrics, qps_per_card=metrics.request_tps / total_cards)
+        return metrics
+
     def slo_ok(self, median: dict[str, Any]) -> bool | None:
-        limits = {k: self.cfg.get(f"slo.{k}") for k in ("ttft_p99_ms", "tpot_p99_ms", "e2el_p99_ms")}
+        limits = {k: self.cfg.get(f"slo.{k}") for k in SLO_METRICS}
         limits = {k: v for k, v in limits.items() if isinstance(v, (int, float))}
         if not limits:
             return None
         for key, limit in limits.items():
-            value = median.get(key)
-            if isinstance(value, (int, float)) and value > limit:
+            metric = SLO_METRICS[key]
+            value = median.get(metric)
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+                return False
+            if key == "min_qps_per_card":
+                if value < limit:
+                    return False
+            elif key in ("ttft_p50_ms", "tpot_avg_ms"):
+                if value >= limit:
+                    return False
+            elif value > limit:
                 return False
         success = median.get("success_rate")
         if isinstance(success, (int, float)) and success < 1.0:
@@ -247,10 +391,12 @@ class Measurer:
             return record
         try:
             for index in range(int(self.cfg.get("measurement.warmup_rounds", 1))):
-                self.bench.run_round(f"{label}-warmup{index + 1}", stack_fingerprint=fp, out_dir=out_dir)
+                metrics = self.bench.run_round(f"{label}-warmup{index + 1}", stack_fingerprint=fp, out_dir=out_dir)
+                self._with_qps_per_card(metrics)
             rounds: list[dict[str, Any]] = []
             for index in range(int(self.cfg.get("measurement.repeats", 3))):
                 metrics = self.bench.run_round(f"{label}-r{index + 1}", stack_fingerprint=fp, out_dir=out_dir)
+                metrics = self._with_qps_per_card(metrics)
                 rounds.append(metrics.to_dict())
             record.rounds = rounds
             record.median = {}
@@ -259,8 +405,21 @@ class Measurer:
                 if values:
                     record.median[key] = statistics.median(values)
             record.slo_ok = self.slo_ok(record.median)
-            if needs_accuracy and self.accuracy is not None:
-                record.accuracy = float(self.accuracy.run(stack_fingerprint=fp, out_dir=out_dir))
+            reject_by_slo = (
+                record.slo_ok is False and label != "baseline"
+                and not self.cfg.get("objective.incremental_improvement", False)
+                and self.cfg.get("objective.accuracy.skip_when_slo_fails", False)
+            )
+            if needs_accuracy and reject_by_slo:
+                if self.log:
+                    self.log("accuracy_skipped", label=label, reason="candidate failed a performance gate")
+            elif needs_accuracy and self.accuracy is not None:
+                accuracy_result = self.accuracy.run(stack_fingerprint=fp, out_dir=out_dir)
+                if isinstance(accuracy_result, Mapping):
+                    record.accuracy_details = _normalize_accuracy_details(accuracy_result)
+                    record.accuracy = None
+                else:
+                    record.accuracy = float(accuracy_result)
         except (BenchError, AccuracyError) as exc:
             record.error = f"{type(exc).__name__}: {exc}"
         finally:
@@ -282,19 +441,17 @@ class Measurer:
                 primary=record.primary(str(self.cfg.get("objective.primary_metric", "output_tps"))),
                 slo_ok=record.slo_ok,
                 accuracy=record.accuracy,
+                accuracy_details=record.accuracy_details,
                 duration_s=round(record.duration_s, 1),
                 error=record.error,
             )
         return record
 
 
-def confirmation_agrees(first: MeasurementRecord, second: MeasurementRecord, reference_metric: float | None, threshold_pct: float) -> bool:
+def confirmation_agrees(first: MeasurementRecord, second: MeasurementRecord, reference_metric: float | None, threshold_pct: float, *, metric: str) -> bool:
     """Whether an independent re-measurement confirms a gain above the threshold."""
-    metric = "output_tps"
-    for key in ("output_tps", "request_goodput", "request_tps"):
-        if first.median.get(key) is not None:
-            metric = key
-            break
+    if second.error or second.slo_ok is False:
+        return False
     gains = [gain_pct(r.primary(metric), reference_metric) for r in (first, second)]
     if any(g is None for g in gains):
         return False

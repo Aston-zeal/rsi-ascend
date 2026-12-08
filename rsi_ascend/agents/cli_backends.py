@@ -163,6 +163,13 @@ class DshBackend(CliAgentBackend):
 
     name = "dsh"
 
+    def __init__(self, command: str | None, model: str | None, turn_timeout_s: float, extra_patch: str | None = None) -> None:
+        super().__init__(command, model, turn_timeout_s)
+        self.extra_patch = extra_patch
+
+    def _extra_patch_argv(self) -> list[str]:
+        return ["--patch", self.extra_patch] if self.extra_patch else []
+
     def executable(self) -> list[str]:
         import shlex
 
@@ -181,7 +188,7 @@ class DshBackend(CliAgentBackend):
 
     def planner_argv(self, system_prompt: str, user_prompt: str, workspace: Path) -> list[str]:
         _, patch = self._prepare_home(workspace, system_prompt)
-        return self.executable() + ["--profile", "headless", "--patch", str(patch), "--", "--", user_prompt]
+        return self.executable() + ["--profile", "headless", "--patch", str(patch)] + self._extra_patch_argv() + ["--", "--", user_prompt]
 
     def planner_env(self, workspace: Path) -> dict[str, str]:
         return {
@@ -191,7 +198,7 @@ class DshBackend(CliAgentBackend):
         }
 
     def task_argv(self, task_prompt: str, workspace: Path) -> list[str]:
-        return self.executable() + ["--profile", "headless", "--", "--", task_prompt]
+        return self.executable() + ["--profile", "headless"] + self._extra_patch_argv() + ["--", "--", task_prompt]
 
     def task_env(self, workspace: Path) -> dict[str, str]:
         return {"DSH_PERMISSION_MODE": "workspace-write", "DSH_TELEMETRY_MODE": "DISABLED"}

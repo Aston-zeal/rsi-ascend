@@ -15,7 +15,15 @@ from .agents.base import AgentBackend, make_backend
 from .config import Config
 from .intents import Intent, harvest_intents
 from .kernel_bridge import KernelTask, make_kernel_bridge, preserve_kernel_artifacts
-from .measurement import Decision, Measurer, decide, gain_pct, keep_threshold_pct
+from .measurement import (
+    Decision,
+    Measurer,
+    accuracy_suite_benchmarks,
+    accuracy_suite_problem,
+    decide,
+    gain_pct,
+    keep_threshold_pct,
+)
 from .phases import (
     after_framework,
     after_kernel,
@@ -32,6 +40,7 @@ from .time_budget import Budget
 from .util import fingerprint, short, utcnow
 from .worktree import (
     WorktreeError,
+    apply_patch as apply_worktree_patch,
     checkout_root,
     create_worktree,
     patch_problems,
@@ -182,11 +191,22 @@ class Coordinator:
 
     def _create_task_worktree(self, attempt_id: str) -> tuple[Path, Any | None]:
         """Create the local analysis worktree and, for SSH, its remote execution twin."""
+        record = None
         if self.executor.kind == "ssh":
             record = self._remote_manager().create(session_id=self.state.session_id, attempt_id=attempt_id)
-            self._remote_records[str(record.local_path)] = record
-            return record.local_path, record
-        return create_worktree(self.cfg, self.state, attempt_id=attempt_id, work_dir=self.work_dir), None
+            local = record.local_path
+            self._remote_records[str(local)] = record
+        else:
+            local = create_worktree(self.cfg, self.state, attempt_id=attempt_id, work_dir=self.work_dir)
+        if self.cfg.get("objective.incremental_improvement", False):
+            parent = next((step.change["worktree"] for step in reversed(self.state.stack) if step.change.get("worktree")), None)
+            if parent:
+                try:
+                    apply_worktree_patch(local, worktree_diff(Path(parent)))
+                except (WorktreeError, OSError):
+                    self._remove_task_worktree(local, record)
+                    raise
+        return local, record
 
     def _remove_task_worktree(self, local_path: Path, remote_record: Any | None = None) -> None:
         """Remove both sides of a task worktree; never confuse local and remote paths."""
@@ -278,6 +298,7 @@ class Coordinator:
             fields["metrics"] = {k: (round(v, 3) if isinstance(v, float) else v) for k, v in record.median.items()}
             fields["slo_ok"] = record.slo_ok
             fields["accuracy"] = record.accuracy
+            fields["accuracy_details"] = record.accuracy_details
             if record.error:
                 fields["error"] = record.error
         self.state.post("measurement" if record is not None else "attempt", **fields)
@@ -385,6 +406,9 @@ class Coordinator:
         if state.baseline is None:
             self._baseline()
         baseline_ok = state.current_metric is not None
+        if not baseline_ok and accuracy_suite_benchmarks(cfg):
+            baseline = state.baseline_record
+            state.stop_reason = f"accuracy suite requires a valid stock baseline: {baseline.error if baseline and baseline.error else 'missing stock measurements'}"
         if baseline_ok and not state.counter("warm_replay_done"):
             self._warm_replay()
         if baseline_ok and self.profiler is not None and state.profile is None:
@@ -417,6 +441,10 @@ class Coordinator:
         state.baseline = asdict(record)
         self._update_round_cost(record)
         value = record.primary(self._metric())
+        suite_problem = accuracy_suite_problem(self.cfg, record.accuracy_details, record.accuracy_details, required=True)
+        if suite_problem and not record.error:
+            record.error = suite_problem
+            state.baseline = asdict(record)
         if record.error or value is None or value <= 0:
             state.bump("baseline_failures")
             self.last_launch_failure = ""
@@ -426,6 +454,9 @@ class Coordinator:
         state.current_record = asdict(record)
         if record.accuracy is not None:
             state.baseline_accuracy = record.accuracy
+        if record.accuracy_details is not None:
+            state.baseline_accuracy_details = record.accuracy_details
+            state.current_accuracy_details = record.accuracy_details
         state.counters["cycle_start_metric"] = value
         state.post("measurement", name="baseline", status="INFO", reason="stock baseline measured", metrics={k: round(v, 3) for k, v in record.median.items() if isinstance(v, (int, float))})
 
@@ -465,7 +496,12 @@ class Coordinator:
         if self.profiler is None:
             return
         stack = stack_config_at(state, self.cfg)
-        profile_dir = self.executor.execution_dir(self._out_dir("profile"))
+        pd_profile = self.cfg.get("profile.kind") == "pd-torch-npu"
+        label = f"profile-pd-{time.time_ns()}" if pd_profile else "profile"
+        local_dir = self._out_dir(label)
+        profile_dir = self.executor.execution_dir(local_dir)
+        if pd_profile:
+            stack["env"] = {**stack.get("env", {}), "RSI_PD_TORCH_PROFILE_ROOT": profile_dir}
         try:
             handle = self.launcher.start(stack, log_dir=profile_dir)
         except Exception as exc:  # noqa: BLE001 - profiling is optional evidence
@@ -473,7 +509,11 @@ class Coordinator:
             return
         try:
             workload = None
-            if self.cfg.get("bench.kind") != "mock":
+            if self.cfg.get("bench.kind") == "business-mm":
+                from .bench import BusinessMmBenchRunner
+
+                workload = BusinessMmBenchRunner(self.cfg, self.executor).command("profile", profile_dir)
+            elif self.cfg.get("bench.kind") != "mock":
                 from .bench import make_bench_runner, render_vllm_bench_command
 
                 short_cfg = Config({**self.cfg.data, "workload": {**self.cfg.section("workload"), "num_prompts": 32}})
@@ -487,13 +527,13 @@ class Coordinator:
             try:
                 from .evidence import LogCollector
 
-                log_summary = LogCollector(self.cfg, self.executor).collect(local_dir=self._out_dir("profile"), primary_log=handle.log_path)
+                log_summary = LogCollector(self.cfg, self.executor).collect(local_dir=local_dir, primary_log=handle.log_path)
                 self.log.append("profile_logs", collected=log_summary.get("collected"), failed=log_summary.get("failed"))
             except RuntimeError as exc:
                 self.state.post("profile_failed", error=str(exc)[-1500:])
                 return
         state.profile = summary
-        heads = [{k: row.get(k) for k in ("name", "pct", "priority")} for row in (summary.get("heads") or [])]
+        heads = [{k: row[k] for k in ("name", "pct", "priority", "role") if k in row} for row in (summary.get("heads") or [])]
         self.log.append("profile_captured", source=summary.get("source"), heads=len(heads))
         state.post("profile_ready", source=summary.get("source"), heads=heads)
 
@@ -628,7 +668,11 @@ class Coordinator:
         if state.phase == "ENABLEMENT":
             state.bump("enablement_attempts")
         needs_accuracy = bool(self.cfg.get("objective.accuracy.enabled", True)) and (
-            lever in ("quantization", "speculative") or state.phase == "ENABLEMENT" or state.baseline_accuracy is None
+            bool(accuracy_suite_benchmarks(self.cfg))
+            or self.cfg.get("objective.incremental_improvement", False)
+            or lever in ("quantization", "speculative")
+            or state.phase == "ENABLEMENT"
+            or state.baseline_accuracy is None
         )
         record = self.measurer.measure(candidate, f"{attempt_id}-{name}", needs_accuracy=needs_accuracy, out_dir=self._out_dir(f"{attempt_id}-{name}"))
         self._update_round_cost(record)
@@ -666,6 +710,7 @@ class Coordinator:
                 state.current_metric = value
                 state.current_record = asdict(record)
                 state.current_accuracy = record.accuracy
+                state.current_accuracy_details = record.accuracy_details
                 state.counters["cycle_start_metric"] = value
                 status, reason, gain = KEEP, f"working configuration established at {value:.2f} {self._metric()}", 0.0
             else:
@@ -679,6 +724,7 @@ class Coordinator:
                 reference_accuracy=state.baseline_accuracy,
                 cycle=state.cycle,
                 accuracy_required=accuracy_required,
+                reference_accuracy_details=state.baseline_accuracy_details,
             )
             if decision.confirm_needed:
                 second = self.measurer.measure(candidate, f"{name}-confirm", needs_accuracy=False, out_dir=self._out_dir(f"{name}-confirm"))
@@ -686,9 +732,14 @@ class Coordinator:
                 threshold = keep_threshold_pct(self.cfg, state.cycle)
                 from .measurement import confirmation_agrees
 
-                if second.error or not confirmation_agrees(record, second, state.current_metric, threshold):
+                if not confirmation_agrees(record, second, state.current_metric, threshold, metric=self._metric()):
+                    second_gain = gain_pct(second.primary(self._metric()), state.current_metric)
+                    can_carry = (
+                        not second.error and second.slo_ok is not False and second_gain is not None
+                        and second_gain > -float(self.cfg.get("measurement.noise_pct", 3.0))
+                    )
                     decision = Decision(
-                        STACK if (gain_pct(second.primary(self._metric()), state.current_metric) or -100.0) > -float(self.cfg.get("measurement.noise_pct", 3.0)) else REVERT,
+                        STACK if can_carry else REVERT,
                         decision.gain_pct,
                         f"gain of {decision.gain_pct:.2f}% was not confirmed by an independent re-measurement",
                     )
@@ -702,6 +753,18 @@ class Coordinator:
                 # A change that was not evaluated for accuracy inherits the stack's last known accuracy.
                 state.current_accuracy = next(
                     (a for a in (record.accuracy, state.current_accuracy, state.baseline_accuracy) if a is not None), None
+                )
+                state.current_accuracy_details = next(
+                    (
+                        details
+                        for details in (
+                            record.accuracy_details,
+                            state.current_accuracy_details,
+                            state.baseline_accuracy_details,
+                        )
+                        if details is not None
+                    ),
+                    None,
                 )
             elif status == STACK:
                 carried = carried_steps(state)
@@ -759,6 +822,7 @@ class Coordinator:
         task_text: str,
         task_error: str | None,
         remote_worktree: Any | None = None,
+        remote_activation_env: dict[str, str] | None = None,
     ) -> tuple[str, Any]:
         """Review a local diff, apply it remotely when configured, then measure and judge it."""
         state = self.state
@@ -840,6 +904,9 @@ class Coordinator:
                 change["remote_env"] = operator_run.activation_env
                 change["operator_install_root"] = operator_run.install_root
                 candidate["env"].update(operator_run.activation_env)
+            if remote_activation_env:
+                change.setdefault("remote_env", {}).update(remote_activation_env)
+                candidate["env"].update(remote_activation_env)
         else:
             candidate["env"]["PYTHONPATH"] = str(worktree)
 
@@ -977,6 +1044,8 @@ class Coordinator:
 
     def _cycle_end(self) -> None:
         state = self.state
+        incremental = self.cfg.get("objective.incremental_improvement", False)
+        validated_gain = incremental and any(a.cycle == state.cycle and a.status == KEEP for a in state.attempts)
         carried = carried_steps(state)
         if carried:
             record = self.measurer.measure(stack_config_at(state, self.cfg), "stack-validation", needs_accuracy=True, out_dir=self._out_dir(f"stack-validation-c{state.cycle}"))
@@ -984,8 +1053,30 @@ class Coordinator:
             gain = gain_pct(record.primary(self._metric()), state.current_metric)
             threshold = keep_threshold_pct(self.cfg, state.cycle)
             tolerance = float(self.cfg.get("objective.accuracy.tolerance", 0.05))
-            accuracy_ok = not (record.accuracy is not None and state.baseline_accuracy is not None and state.baseline_accuracy - record.accuracy > tolerance)
-            if not record.error and gain is not None and gain >= threshold and record.slo_ok is not False and accuracy_ok:
+            accuracy_problem = accuracy_suite_problem(
+                self.cfg,
+                record.accuracy_details,
+                state.baseline_accuracy_details,
+                required=True,
+            )
+            accuracy_ok = accuracy_problem is None and not (
+                record.accuracy is not None
+                and state.baseline_accuracy is not None
+                and state.baseline_accuracy - record.accuracy > tolerance
+            )
+            stack_ok = not record.error and gain is not None and gain >= threshold and record.slo_ok is not False and accuracy_ok
+            if incremental:
+                decision = decide(
+                    self.cfg, record, reference_metric=state.current_metric,
+                    reference_record=MeasurementRecord(**state.current_record) if state.current_record else None,
+                    reference_accuracy=state.baseline_accuracy,
+                    reference_accuracy_details=state.baseline_accuracy_details,
+                    cycle=state.cycle, accuracy_required=True,
+                )
+                stack_ok = decision.verdict == KEEP
+                accuracy_problem = decision.reason if not stack_ok else None
+            if stack_ok and gain is not None:
+                validated_gain = validated_gain or incremental
                 for index in carried:
                     state.stack[index].verdict = KEEP
                     state.stack[index].gain_pct = gain / max(1, len(carried))
@@ -993,6 +1084,8 @@ class Coordinator:
                 state.current_record = asdict(record)
                 if record.accuracy is not None:
                     state.current_accuracy = record.accuracy
+                if record.accuracy_details is not None:
+                    state.current_accuracy_details = record.accuracy_details
                 state.post("stack_validated", steps=len(carried), gain_pct=round(gain, 3))
                 self.log.append("stack_validated", steps=len(carried), gain_pct=round(gain, 3))
             else:
@@ -1000,13 +1093,13 @@ class Coordinator:
                     step = state.stack.pop(index)
                     if step.change.get("worktree"):
                         self._revert_step(step)
-                why = record.error or f"stack gain {gain if gain is None else round(gain, 2)}% did not reach {threshold:.2f}% or failed a gate"
+                why = record.error or accuracy_problem or f"stack gain {gain if gain is None else round(gain, 2)}% did not reach {threshold:.2f}% or failed a gate"
                 state.post("stack_reverted", steps=len(carried), reason=why)
                 self.log.append("stack_reverted", steps=len(carried), reason=why)
         start = state.counters.get("cycle_start_metric")
         cycle_gain = gain_pct(state.current_metric, start if isinstance(start, (int, float)) else None)
         threshold = keep_threshold_pct(self.cfg, state.cycle)
-        if cycle_gain is None or cycle_gain <= threshold:
+        if not validated_gain and (cycle_gain is None or cycle_gain <= threshold):
             state.bump("no_gain_cycles")
         else:
             state.counters["no_gain_cycles"] = 0
@@ -1020,7 +1113,8 @@ class Coordinator:
             }
         )
         open_cycle, reason = should_open_new_cycle(
-            state, self.cfg, self.budget, cycle_gain_pct=cycle_gain, all_directions_dry=directions_dry(state, self.cfg)
+            state, self.cfg, self.budget, cycle_gain_pct=cycle_gain,
+            all_directions_dry=directions_dry(state, self.cfg), validated_gain=validated_gain,
         )
         if open_cycle:
             state.cycle += 1
