@@ -17,6 +17,9 @@ class DelayedImageServer(ThreadingHTTPServer):
 
     daemon_threads = True
     allow_reuse_address = True
+    # The business load can produce hundreds of concurrent URL fetches. The
+    # benchmark must not turn the local test listener into the bottleneck.
+    request_queue_size = 1024
 
     def __init__(self, address: tuple[str, int], directory: Path, delay_ms: float) -> None:
         self.directory = directory.resolve()
@@ -29,6 +32,8 @@ class DelayedImageRequestHandler(BaseHTTPRequestHandler):
 
     server_version = "DelayedImageServer/1.0"
     sys_version = ""
+    # Content-Length is always emitted, so clients can safely reuse connections.
+    protocol_version = "HTTP/1.1"
 
     @property
     def image_server(self) -> DelayedImageServer:
