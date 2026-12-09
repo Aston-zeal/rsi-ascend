@@ -6,6 +6,7 @@ A kept source patch stays in the session as a worktree path that is put on
 
 from __future__ import annotations
 
+import hashlib
 import re
 import subprocess
 from pathlib import Path
@@ -135,17 +136,23 @@ def reset_worktree(worktree: Path) -> None:
 
 def snapshot_source(worktree: Path, diff: str, destination: Path):
     from .util import write_text_atomic
-    import hashlib
 
     write_text_atomic(destination, diff)
     return {"base_commit": _git(["rev-parse", "HEAD"], worktree).strip(),
             "file": str(destination.resolve()), "sha256": hashlib.sha256(destination.read_bytes()).hexdigest()}
 
 
+def verify_snapshot(worktree, snapshot):
+    if _git(["rev-parse", "HEAD"], worktree).strip() != snapshot["base_commit"]:
+        raise WorktreeError("decode source base commit changed")
+    if hashlib.sha256(Path(snapshot["file"]).read_bytes()).hexdigest() != snapshot["sha256"]:
+        raise WorktreeError("archived decode patch digest changed")
+    if hashlib.sha256(worktree_diff(worktree).encode("utf-8")).hexdigest() != snapshot["sha256"]:
+        raise WorktreeError("decode source worktree differs from the archived patch")
+
+
 def restore_source(args):
     """Rebuild the retained source tree at its exact parent commit in a fresh directory."""
-    import hashlib
-
     patch = Path(args.patch).read_bytes()
     if hashlib.sha256(patch).hexdigest() != args.sha256 or not re.fullmatch("[0-9a-f]{40,64}", args.base_commit):
         raise SystemExit("invalid patch digest or base commit")

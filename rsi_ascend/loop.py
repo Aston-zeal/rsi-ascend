@@ -1082,17 +1082,34 @@ class Coordinator:
     def _measure_decode_kernel(self, intent, pending):
         self._verify_probe_bundle()
         candidate, change, name = (pending[k] for k in ("candidate", "change", "name"))
-        if sha256_hex(worktree_diff(Path(change["worktree"]))) != change["patch_digest"]:
-            raise CoordinatorError("saved candidate patch changed before measurement")
+        self._verify_decode_source(change)
         label = f"{change['attempt']}-{name}"
         record = self.measurer.measure(candidate, label, needs_accuracy=True, out_dir=self._out_dir(label),
                                        resume_key=fingerprint([self.state.session_id, pending]))
         self._update_round_cost(record)
+        self._verify_decode_source(change)
         status = self._judge(intent, name=name, lever="kernel", change=change, candidate=candidate,
                              record=record, accuracy_required=True)
         if status not in (KEEP, STACK):
             self._revert_step(StackStep(name, "kernel", change, fingerprint(candidate), status, 0))
         return status, record
+
+    def _verify_decode_source(self, change):
+        from .worktree import verify_snapshot
+
+        worktree = Path(change["worktree"])
+        try:
+            if "source_snapshot" in change:
+                verify_snapshot(worktree, change["source_snapshot"])
+            elif sha256_hex(worktree_diff(worktree)) != change["patch_digest"]:
+                raise WorktreeError("saved candidate patch changed")
+        except (OSError, WorktreeError, KeyError) as exc:
+            raise CoordinatorError(f"cannot verify decode source at {worktree}: {exc}") from exc
+
+    def _verify_retained_sources(self):
+        for step in self.state.stack:
+            if step.change.get("worktree") and step.change.get("patch_digest"):
+                self._verify_decode_source(step.change)
 
     def _dispatch_kernel(self, intent: Intent) -> str:
         state = self.state
@@ -1466,6 +1483,8 @@ class Coordinator:
             best_config = stack_config_at(state, self.cfg)
             stack_fp = fingerprint(best_config)
         recipe_metric = state.current_metric
+        if self.decode_decision and best_config:
+            self._verify_retained_sources()
         control = state.memory.get("decode_promotion_control")
         if best_config and control:
             from .decode_promotion import qualify
@@ -1480,6 +1499,7 @@ class Coordinator:
                 expected["B"].update(depth=int(best_config["env"][DEPTH_ENV]), roles=depth["roles"])
             journal = qualify(self, control["config"], best_config, expected, state.baseline_accuracy_details)
             if journal["status"] == "promoted":
+                self._verify_retained_sources()
                 recipe_metric = journal["metric"]
             else:
                 best_config = stack_fp = recipe_metric = None

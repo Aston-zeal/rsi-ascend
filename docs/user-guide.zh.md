@@ -329,3 +329,5 @@ MTP 使用 PD 启动脚本已有的 `RSI_PD_DECODE_MTP_TOKENS`，只改变 D 的
 用原 target 和工作目录继续 run 可复用已完成的压测轮次。AscendC orchestrator 和完整 Triton 插件可按原 workflow 工作目录重新读取判定；会话、父版本、任务或输入发生变化会阻止旧结果进入当前实验。源码/安装正在集成、尚未保存测量断点，或使用无重连接口的 agent 时，仍需核查原任务。不要并发运行同一个 Decode 工作目录。
 
 归档 Decode 算子候选在 state.json 和 decode_route.history 中记录 source_snapshot。用 `rsi-ascend restore-decode-source --checkout <本地仓库> --base-commit <提交> --patch <candidate.patch> --sha256 <摘要> --out <新目录>` 可在拥有该提交的新会话恢复源码。部署所需的算子二进制仍需按原环境构建或取回，并验证实际加载摘要。
+
+有源码快照的 Decode 候选在测量前后和写入配方库前会核对 Git 基线提交、归档补丁 SHA-256 和当前工作树差异。可续跑的实验在每个正式压测轮次结束后以及精度测量结束后，重新执行目标文件的 evidence.identity_commands。只有摘要与本次启动一致的轮次才进入断点；缺少逐轮校验标记的旧断点会重新测量。算子摘要所覆盖的对象由目标文件的采集命令决定。

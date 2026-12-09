@@ -398,6 +398,25 @@ class Measurer:
             return False
         return True
 
+    def _runtime_digests(self):
+        digests = {}
+        for component, command in self.cfg.get("evidence.identity_commands", {}).items():
+            try:
+                result = self.executor.run(command, timeout_s=120)
+            except (OSError, ExecError) as exc:
+                raise BenchError(f"could not collect runtime digest for {component}") from exc
+            digest = result.stdout.strip().lower()
+            if not result.ok or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise BenchError(f"identity command for {component} must return a single SHA-256 digest")
+            digests[component] = digest
+        return digests
+
+    def _verify_runtime(self, expected):
+        actual = self._runtime_digests()
+        for component, digest in expected.items():
+            if actual.get(component) != digest:
+                raise BenchError(f"runtime digest for {component} changed during measurement")
+
     def measure(
         self,
         stack_config: dict[str, Any],
@@ -428,15 +447,7 @@ class Measurer:
                 self.log("server_launch_failed", label=label, error=str(exc), log_tail=exc.log_tail[-2000:])
             return record
         try:
-            for component, command in self.cfg.get("evidence.identity_commands", {}).items():
-                try:
-                    result = self.executor.run(command, timeout_s=120)
-                except (OSError, ExecError) as exc:
-                    raise BenchError(f"could not collect runtime digest for {component}") from exc
-                digest = result.stdout.strip().lower()
-                if not result.ok or not re.fullmatch(r"[0-9a-f]{64}", digest):
-                    raise BenchError(f"identity command for {component} must return a single SHA-256 digest")
-                record.runtime_digests[component] = digest
+            record.runtime_digests = self._runtime_digests()
             for index in range(int(self.cfg.get("measurement.warmup_rounds", 1))):
                 metrics = self.bench.run_round(f"{label}-warmup{index + 1}", stack_fingerprint=fp, out_dir=out_dir)
                 self._with_qps_per_card(metrics)
@@ -448,13 +459,16 @@ class Measurer:
                 saved = json.loads(checkpoint.read_bytes())
                 if saved.get("identity") != identity or len(saved["rounds"]) > repeats:
                     raise BenchError("saved measurement rounds belong to a different runtime or experiment")
-                rounds = saved["rounds"]
+                if saved.get("verified_after_each_round") is True:
+                    rounds = saved["rounds"]
             for index in range(len(rounds), repeats):
                 metrics = self.bench.run_round(f"{label}-r{index + 1}", stack_fingerprint=fp, out_dir=out_dir)
                 metrics = self._with_qps_per_card(metrics)
                 rounds.append(metrics.to_dict())
                 if resume_key:
-                    write_json_atomic(checkpoint, {"identity": identity, "rounds": rounds})
+                    self._verify_runtime(record.runtime_digests)
+                    write_json_atomic(checkpoint, {"identity": identity, "rounds": rounds,
+                                                   "verified_after_each_round": True})
             record.rounds = rounds
             record.median = {}
             for key in METRIC_KEYS:
@@ -480,6 +494,8 @@ class Measurer:
                     record.accuracy = None
                 else:
                     record.accuracy = float(accuracy_result)
+            if resume_key and needs_accuracy:
+                self._verify_runtime(record.runtime_digests)
         except (BenchError, AccuracyError) as exc:
             record.error = f"{type(exc).__name__}: {exc}"
         finally:

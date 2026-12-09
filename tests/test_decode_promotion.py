@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from examples.simulate_decode_route import ArchiveBench, scenario_run
+from examples.simulate_decode_route import ArchiveBench, ArchiveExecutor, scenario_run
 from rsi_ascend.loop import Coordinator, CoordinatorError
 from rsi_ascend.worktree import restore_source, worktree_diff
 from rsi_ascend.config import Config
@@ -121,3 +121,56 @@ def test_ascendc_reconnect_uses_same_workdir_and_rejects_changed_request(tmp_pat
     with pytest.raises(ValueError, match="does not match"):
         bridge.resume(task, workspace=workspace, worktree=tmp_path)
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("drift", ["archive", "worktree", "operator"])
+def test_decode_evidence_drift_blocks_recipe_publication(tmp_path, monkeypatch, drift):
+    from pathlib import Path
+
+    decision = {"priority": "expert_gemm", "median_of_ranks": {}, "business": {
+        "model": "m", "physical_cards": 8, "control": "prefix",
+        "kernel_sha256": "a" * 64, "fixture_sha256": "b" * 64}}
+    path = tmp_path / "decision.json"
+    path.write_text(json.dumps(decision))
+    row = {"kernel": "prefix", "completed_rps": 1.64, "mean_tpot_ms": 13.28,
+           "median_ttft_ms": 386, "completed": 100, "duration_s": 61}
+    root = tmp_path / "campaign"
+    run_round = ArchiveBench.run_round
+    changed = False
+
+    def bench(self, label, **kwargs):
+        nonlocal changed
+        if "CloudMoeFusion" in label and label.endswith("-r2"):
+            changed = True
+            state = json.loads((root / "run/state.json").read_bytes())
+            change = state["memory"]["decode_route"]["pending"]["change"]
+            if drift == "archive":
+                Path(change["source_snapshot"]["file"]).write_bytes(b"unexpected patch")
+            if drift == "worktree":
+                (Path(change["worktree"]) / "README.md").write_text("unexpected source")
+        return run_round(self, label, **kwargs)
+
+    execute = ArchiveExecutor.run
+
+    def runtime(self, command, **kwargs):
+        if changed and drift == "operator" and command == "operator-id":
+            self.identity[command] = "c" * 64
+        return execute(self, command, **kwargs)
+
+    monkeypatch.setattr(ArchiveBench, "run_round", bench)
+    monkeypatch.setattr(ArchiveExecutor, "run", runtime)
+
+    def replay():
+        return scenario_run(root, path, {"runs": [row] * 3}, {"gpqa": 66, "mme": 2482}, "gain")
+
+    if drift == "operator":
+        assert not replay()["kept"]
+        checkpoint, = (root / "run/measurements").glob("*CloudMoeFusion/completed-rounds.json")
+        assert len(json.loads(checkpoint.read_bytes())["rounds"]) == 1
+    else:
+        with pytest.raises(CoordinatorError, match="cannot verify decode source"):
+            replay()
+    assert changed
+    state = json.loads((root / "run/state.json").read_bytes())
+    recipe = RecipeKB(root / "run/recipe_kb.sqlite3", metric="tpot_avg_ms").get(RecipeIdentity(**state["identity"]))
+    assert recipe is None or recipe.best_metric is None
