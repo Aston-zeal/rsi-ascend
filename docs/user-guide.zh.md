@@ -311,3 +311,13 @@ rsi-ascend replay-decode --archive ./outputs --out ./w8a8-replay --control moe-p
 归档路由在专家 GEMM 和通信重叠均因端到端性能被拒绝后，可进入 `mtp`。协调器检查当前阶段预算、speculative lever、控制组精度、当前生效的草稿深度和逐轮 Decode verification 计数。对固定深度，按接受前缀模型估算加深一层的乐观收益上限；上限落在测量噪声内就跳过。已有匹配深度对照、且回放优先推荐 MTP 时，也可直接独立复验。
 
 MTP 使用 PD 启动脚本已有的 `RSI_PD_DECODE_MTP_TOKENS`，只改变 D 的草稿深度。业务 benchmark 根据 target 中声明的 P/D readiness 地址采集同一批定时轮的 counters。更新执行环境时需要同步 benchmark 和 PD 计数器脚本。各轮实际提议数须与验证次数和所测深度一致，角色集合也须能与控制组对齐。每轮平均产出用 `1 + sum(accepted_tokens) / sum(drafts)` 计算。端到端 TPOT 改善、完成吞吐、TTFT 和 GPQA、MME 门禁共同决定保留。跳过原因、两组深度和产出写入 `summary.json` 的 `decode_route`。
+
+新生成的 W8A8 回放包包含 `callsite-contract.json`，逐 rank 记录生产调用的完整输入形状、次数、设备时长中位数及探针覆盖情况。生产逐专家 token 分布、运行时步长和同路由的探针对照耗时若无证据则记为 null。当前已识别的 EP8 探针会在计时前记录每个 rank 的本地专家 token 数。CANNBot 修改候选源码时，输入生成器、比对程序、构建参数和复现基线所用补丁保持固定；使用决策记录中的 SHA-256 运行 `rsi-ascend verify-probe --bundle <包目录> --sha256 <摘要>` 可检查这些文件。协调器会在接收新格式回放包以及委托算子实验前后校验本地文件。
+
+### 比较生产与控制探针的专家分布
+
+`compare-probe-routing --bundle <回放包> --sha256 <固定契约摘要> --production <采样.json> --control-probe <A1或A2目录> --out <报告.json>` 按同一次算子调用比对 8 个 EP rank，每个向量按本地专家编号排列，长度为 64。生产文件包含 `contract_sha256`、`control_object_sha256`、`workload_sha256`、`data_kind` 和 `calls`。每个 call 带有唯一 `id`、契约中的完整 `input_shapes` 和 `tokens_per_local_expert`（键为字符串 0 至 7）。采样端负责对齐同一层、同一步、同一次调用及 EP rank 映射。控制探针目录包含 8 个原始 rank JSON 和 `provenance.json`；后者记录契约和算子摘要、`leg`、`data_kind` 以及按 EP rank 编号的文件 SHA-256 映射 `probe_rank_sha256`。采集方应根据加载的控制产物记录身份。历史探针只有计数摘要而没有原始向量时，需要新版探针输出。
+
+报告逐个列出相同形状的探针用例，并计算所有专家的计数绝对差之和，除以两组 token 路由数之和。0 表示每个专家计数完全相同，1 表示完全不相交。该值同时反映总负载和专家分配差异，不自动判定性能。相同计数仍可能有不同的输入排列、激活 mask 或运行时步长。
+
+在 `replay-decode` 加上 `--production-routing <采样.json> --control-probe <目录>` 会将报告和摘要附入同契约的实验包；任一来源标记为 synthetic 时，报告保留 synthetic 标记。可运行 `python -m examples.simulate_probe_routing --bundle <已有回放包> --out <新目录>` 生成一组带标记的离线输入和报告，查看完整文件格式。

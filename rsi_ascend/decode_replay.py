@@ -10,6 +10,8 @@ from pathlib import Path, PurePosixPath
 from statistics import mean, median
 import zipfile
 
+from .compare_moe_probe import CASES
+from .probe_contract import callsite_contract, freeze_contract
 from .kernel_bridge import KernelTask, write_cannbot_workflow
 from .util import write_json_atomic, write_text_atomic
 
@@ -129,6 +131,8 @@ def consider_mtp_trial(result, trial, control_doc, control):
 
 def run(args):
     out = Path(args.out)
+    if bool(args.production_routing) != bool(args.control_probe):
+        raise ValueError("provide both production-routing and control-probe for a routing comparison")
     if not all(PurePosixPath(p).is_absolute() for p in (args.execution_dir, args.code_dir)):
         raise ValueError("execution-dir and code-dir must be absolute execution-host paths")
     suffixes = ("target-step-profile", "target-operator-profile", "MoE-target-counters", "target-completed-QPS")
@@ -156,9 +160,11 @@ def run(args):
         cases = "((4,False),(8,False),(8,True),(16,False))"
         if cases not in probe:
             raise ValueError("unknown archived probe case layout")
-        probe = probe.replace(cases, "((4,False),(8,False),(8,True),(14,False),(14,True),(16,False))")
+        contract = callsite_contract(result, json.loads(data[1]), hashlib.sha256(z.read("validation/probe.py")).hexdigest())
+        probe = probe.replace(cases, repr(CASES))
+        if contract["calls_with_covered_shape"] is not None:
+            probe = probe.replace("    us=[]", "    record['tokens_per_local_expert'] = counts.cpu().tolist()\n    us=[]")
     out.mkdir(parents=True, exist_ok=False)
-    write_json_atomic(out / "decision.json", result)
     write_text_atomic(out / "probe.py", probe)
     write_text_atomic(out / "compare.py", Path(__file__).with_name("compare_moe_probe.py").read_text(encoding="utf8"))
     with zipfile.ZipFile(bundle) as z:
@@ -187,6 +193,21 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 export ASCEND_CUSTOM_OPP_PATH="$vendor"
 """
         write_text_atomic(out / "build.sh", build + compiler + "\n")
+    frozen = ["probe.py", "compare.py", "build.sh", "build/param.json", "build/dynamic/cloud_moe_fusion.py", *patches]
+    sha = freeze_contract(out, contract, frozen)
+    result["callsite_contract"] = {"file": "callsite-contract.json", "sha256": sha,
+                                   "matched_shape_calls": contract["calls_with_covered_shape"],
+                                   "recorded_calls": contract["recorded_calls"], "evidence_needed": contract["evidence_needed"]}
+    if args.production_routing:
+        from .routing_evidence import compare_routing
+        routing = compare_routing(out, sha, args.production_routing, args.control_probe)
+        write_json_atomic(out / "routing-comparison.json", routing)
+        result["callsite_contract"]["routing_comparison"] = {
+            "file": "routing-comparison.json", "sha256": hashlib.sha256((out / "routing-comparison.json").read_bytes()).hexdigest(),
+            "data_kind": routing["data_kind"], "sampled_calls": routing["sampled_calls"],
+            "calls_with_exact_count_match": routing["calls_with_exact_count_match"],
+        }
+    write_json_atomic(out / "decision.json", result)
     handoff(out, result, args.execution_dir, args.code_dir, manifest["tiling_key"])
     launch = f"""#!/usr/bin/env bash
 set -eu
@@ -234,13 +255,15 @@ def handoff(out, result, location, source, tiling):
     task = KernelTask(kernel="CloudMoeFusion" if expert else "Decode TP collective scheduling",
                       backend="ops-perf-optimize", evidence=f"Read {location}/decision.json with per-rank counters and hashes.",
                       note=note, heads=[], soc="Ascend910_9391", serving_evidence={
+                          "callsite_contract": result["callsite_contract"],
                           "priority": result["priority"], "reference": business, "timings": result["median_of_ranks"],
                           "tiling_key": tiling, "image_digest": result["image_digest"],
                           "setup": "Use an isolated copy of the matching operator/serving source and vendor OPP. Rebuild the control and match its binary SHA before profiling. Point the compiler at the edited source and verify the candidate digest actually loaded in each D worker.",
                           "order": ["A1", "B1", "B2", "A2"], "controls": "Build A from image stock plus the bundled patches in numeric order when reproducing prefix. Reuse the same A binary in both legs and the same B binary in both legs. Record isolated loaded-object hashes, NPU clock policy and rank mapping per leg.", "cases": "EP8; rows 4,8,14,16; 14 uniform and skewed/masked; all active outputs and expert counts on every rank",
                           "promotion": "Remeasure 100 x (12K input, 15 images, 700 output) per round at 1.9 offered RPS. Require completed >=0.2 per physical card each round, TTFT p50 <550 ms, repeatable lower mean TPOT and full GPQA/MME each >= paired baseline. Final target 9 ms.",
                           "scope": "Direct operator probe tests expert changes. A scheduling change additionally requires two matched end-to-end timelines showing reduced exposed communication."},
-                      commands={"build": f'Set BUILD_KERNEL_SRC and ASCEND_CUSTOM_OPP_PATH to isolated variant paths. Run bash {base}/build.sh "$NEW_BUILD_DIR".',
+                      commands={"verify_inputs": f"rsi-ascend verify-probe --bundle {base} --sha256 {result['callsite_contract']['sha256']}",
+                                "build": f'Set BUILD_KERNEL_SRC and ASCEND_CUSTOM_OPP_PATH to isolated variant paths. Run bash {base}/build.sh "$NEW_BUILD_DIR".',
                                 "correctness_and_benchmark": f'With the selected isolated OPP active in a fresh process, set RESULT_DIR to a new A1/B1/B2/A2 directory, mkdir -p "$RESULT_DIR", then run {command}.',
                                 "compare": f'python3 {base}/compare.py "$RESULT_ROOT"'})
     write_cannbot_workflow(task, out, code_dir=source, execution_dir=location)

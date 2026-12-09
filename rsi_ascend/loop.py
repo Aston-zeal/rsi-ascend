@@ -99,6 +99,7 @@ class Coordinator:
                         "evidence.identity_commands")
         }
         self.decode_decision = None
+        self.probe_bundle = None
         decision_path = cfg.get("profile.decode_replay_decision")
         if decision_path:
             import json
@@ -116,6 +117,9 @@ class Coordinator:
                 raise CoordinatorError("decode replay decision lacks the measured control identity or rank timings")
             if self.decode_decision.get("priority") not in ("expert_gemm", "communication_overlap", "mtp"):
                 raise CoordinatorError("automatic decode kernel routing requires an expert, communication or MTP decision")
+            if "callsite_contract" in self.decode_decision:
+                self.probe_bundle = path.resolve().parent
+                self._verify_probe_bundle()
             contract["decode_decision"] = fingerprint(self.decode_decision)
         previous = self.state.memory.get("target_contract")
         if previous and contract != previous:
@@ -998,6 +1002,21 @@ class Coordinator:
             self._remove_task_worktree(worktree, remote_worktree)
         return status, record
 
+    def _verify_probe_bundle(self):
+        from .probe_contract import digest, verify_contract
+
+        if self.probe_bundle is not None:
+            try:
+                contract = self.decode_decision["callsite_contract"]
+                verify_contract(self.probe_bundle, contract["sha256"])
+                if "routing_comparison" in contract:
+                    report = contract["routing_comparison"]
+                    name = "routing-comparison.json"
+                    if report["file"] != name or digest(self.probe_bundle / name) != report["sha256"]:
+                        raise ValueError("routing comparison digest or filename mismatch")
+            except (KeyError, TypeError, ValueError, OSError) as exc:
+                raise CoordinatorError(f"invalid frozen probe: {exc}") from exc
+
     def _dispatch_kernel(self, intent: Intent) -> str:
         state = self.state
         payload = intent.payload
@@ -1049,7 +1068,13 @@ class Coordinator:
             write_json_atomic(workspace / "decode-experiment.json", asdict(task))
         linked = self.kernel_bridge.prepare(worktree)
         timeout_s = self.kernel_bridge.task_timeout_s(task, float(self.cfg.get("agent.turn_timeout_s", 900)) * 2)
+        self._verify_probe_bundle()
         result = self.kernel_bridge.run(task, workspace=workspace, worktree=worktree, timeout_s=timeout_s)
+        try:
+            self._verify_probe_bundle()
+        except CoordinatorError as exc:
+            result.ok = False
+            result.error = str(exc)
         # Keep baseline/round reports even when the candidate worktree is reverted.
         result.artifacts.extend(preserve_kernel_artifacts(worktree, workspace))
         state.counters["kernel_task_settled"] = 1

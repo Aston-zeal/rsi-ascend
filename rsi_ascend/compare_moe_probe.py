@@ -7,8 +7,11 @@ from pathlib import Path
 from statistics import median
 
 
+CASES = ((4, False), (8, False), (8, True), (14, False), (14, True), (16, False))
+
+
 def compare(root):
-    cases = [(4, False), (8, False), (8, True), (14, False), (14, True), (16, False)]
+    cases = CASES
     reference = {}
     reports = {}
     for leg in ("A1", "B1", "B2", "A2"):

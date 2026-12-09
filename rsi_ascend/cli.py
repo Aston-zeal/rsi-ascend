@@ -289,10 +289,27 @@ def build_parser() -> argparse.ArgumentParser:
     replay.add_argument("--archive", required=True, help="directory containing A3-W8A8 target profile, PMU, business measurements and kernel bundle")
     replay.add_argument("--out", required=True, help="new local output directory")
     replay.add_argument("--mtp-trial", help="optional matched depth-only business A/B trial JSON")
+    replay.add_argument("--production-routing", type=Path, help="sampled EP8 production call records")
+    replay.add_argument("--control-probe", type=Path, help="control probe rank files and provenance")
     replay.add_argument("--control", default="moe-prefix")
     replay.add_argument("--execution-dir", required=True, help="future absolute path of the bundle on the execution host")
     replay.add_argument("--code-dir", required=True, help="future isolated source worktree path on the execution host")
     replay.set_defaults(func=replay_decode)
+
+    from .probe_contract import verify_command
+    verify = sub.add_parser("verify-probe", help="check a frozen probe against the SHA-256 recorded by the coordinator")
+    verify.add_argument("--bundle", required=True)
+    verify.add_argument("--sha256", required=True)
+    verify.set_defaults(func=verify_command)
+
+    from .routing_evidence import compare_command
+    routing = sub.add_parser("compare-probe-routing", help="compare production and control probe expert counts locally")
+    routing.add_argument("--bundle", required=True)
+    routing.add_argument("--sha256", required=True)
+    routing.add_argument("--production", required=True)
+    routing.add_argument("--control-probe", required=True)
+    routing.add_argument("--out", required=True)
+    routing.set_defaults(func=compare_command)
 
     run = sub.add_parser("run", help="run (or resume) a session")
     run.add_argument("--target", required=True)
