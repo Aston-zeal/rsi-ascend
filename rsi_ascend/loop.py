@@ -1381,6 +1381,16 @@ class Coordinator:
         state.memory["sweep"] = results
         if self.cfg.get("sweep.capacity"):
             self._capacity_sweep()
+            capacity = state.memory["slo_capacity"]
+            identity = capacity.get("runtime_digests", {})
+            decision = self.decode_decision or {}
+            business = decision.get("business", {})
+            state.memory.pop("capacity_roofline", None)
+            if (identity.get("operator") and identity.get("workload")
+                    and identity["operator"] == business.get("kernel_sha256")
+                    and identity["workload"] == business.get("fixture_sha256")
+                    and capacity["physical_cards"] == business.get("physical_cards")):
+                state.memory["capacity_roofline"] = decision.get("roofline")
         state.post("sweep_done", results=results)
         self._enter("CYCLE_END", "sweep complete")
 

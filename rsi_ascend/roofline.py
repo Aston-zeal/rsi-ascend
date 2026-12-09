@@ -94,6 +94,10 @@ def read_report(path, *, replay=None):
 
 def command(args):
     try:
-        write_json_atomic(args.out, read_report(args.input))
+        report = read_report(args.input)
+        write_json_atomic(args.out, report)
+        if getattr(args, "html", None):
+            from .performance_html import write_performance
+            write_performance(args.html, roof=report, context=f"{report['hardware']['soc']} · 单 die 算子评估")
     except (KeyError, ValueError, TypeError, OSError) as exc:
         raise SystemExit(f"invalid roofline input: {exc}") from exc

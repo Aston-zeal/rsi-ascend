@@ -217,6 +217,17 @@ export ASCEND_CUSTOM_OPP_PATH="$vendor"
             "calls_with_exact_count_match": routing["calls_with_exact_count_match"],
         }
     write_json_atomic(out / "decision.json", result)
+    from .capacity import archive_report
+    from .performance_html import write_performance
+    business = result["business"]
+    try:
+        cap = archive_report(json.loads(data[-1]), args.control, 8, 550, 9)
+        capacity_note = ""
+    except (KeyError, ValueError) as exc:
+        cap = None
+        capacity_note = f" · 缺少可用于容量评估的轮次记录（{exc}）"
+    write_performance(out / "performance.html", cap, result["roofline"], callsite=contract,
+                      context=f"{business['model']} · {business['topology']} · 8 张物理卡 · 12K 输入 / 15 图 / 700 输出 · {args.control}{capacity_note}")
     handoff(out, result, args.execution_dir, args.code_dir, manifest["tiling_key"])
     launch = f"""#!/usr/bin/env bash
 set -eu

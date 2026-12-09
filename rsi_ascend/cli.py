@@ -301,6 +301,7 @@ def build_parser() -> argparse.ArgumentParser:
     capacity = sub.add_parser("slo-capacity", help="estimate a latency-constrained capacity from W8A8 business rounds")
     capacity.add_argument("--input", required=True, type=Path)
     capacity.add_argument("--out", required=True, type=Path)
+    capacity.add_argument("--html", type=Path, help="also write an offline visual capacity report")
     capacity.add_argument("--cards", required=True, type=int, help="total P and D physical cards")
     capacity.add_argument("--control", default="moe-prefix")
     capacity.add_argument("--ttft-ms", type=float, default=550)
@@ -311,6 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
     roofline = sub.add_parser("roofline", help="model compute and HBM ceilings for single-die operator samples")
     roofline.add_argument("--input", type=Path, required=True)
     roofline.add_argument("--out", type=Path, required=True)
+    roofline.add_argument("--html", type=Path, help="also write a standalone visual operator report")
     roofline.set_defaults(func=roofline_command)
 
     from .probe_contract import verify_command

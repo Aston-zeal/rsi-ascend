@@ -122,5 +122,9 @@ def command(args):
         result = archive_report(json.loads(raw), args.control, args.cards, args.ttft_ms, args.tpot_ms)
         result["archive_sha256"] = hashlib.sha256(raw).hexdigest()
         write_json_atomic(args.out, result)
+        if getattr(args, "html", None):
+            from .performance_html import write_performance
+            identity = result["identity"]
+            write_performance(args.html, result, context=f"{identity['model']} · {identity['topology']} · {args.cards} 张物理卡")
     except (KeyError, TypeError, ValueError, OSError, ZeroDivisionError) as exc:
         raise SystemExit(f"invalid capacity evidence: {exc}") from exc

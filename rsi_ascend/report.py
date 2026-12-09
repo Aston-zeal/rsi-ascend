@@ -69,6 +69,11 @@ def write_report(cfg: Config, state: SessionState, work_dir: Path, *, stop_reaso
     summary = build_summary(cfg, state, stop_reason=stop_reason)
     summary_path = work_dir / "summary.json"
     report_path = work_dir / "report.md"
+    if capacity := summary.get("slo_capacity"):
+        from .performance_html import write_performance
+        roof = state.memory.get("capacity_roofline")
+        write_performance(work_dir / "performance.html", capacity, roof)
+        summary["performance_html"] = "performance.html"
     write_json_atomic(summary_path, summary)
     write_text_atomic(report_path, render_markdown(cfg, state, summary))
     return {**summary, "report_path": str(report_path), "summary_path": str(summary_path)}
