@@ -304,10 +304,14 @@ def decide(
 
     if primary_only:
         for suite in ("gpqa", "mme"):
-            before = (reference_accuracy_details or {}).get(suite)
+            baseline = (reference_accuracy_details or {}).get(suite)
+            control_scores = reference_record.accuracy_details if reference_record else None
+            control = (control_scores or {}).get(suite)
             after = (candidate.accuracy_details or {}).get(suite)
-            if before is None or after is None or after < before:
-                return Decision(REVERT, gain, f"MTP requires measured {suite} without score loss")
+            if any(value is None or not math.isfinite(value) for value in (baseline, control, after)):
+                return Decision(REVERT, gain, f"MTP comparison lacks a finite {suite} score")
+            if after < max(baseline, control):
+                return Decision(REVERT, gain, f"MTP {suite} score {after:g} below baseline {baseline:g} or control {control:g}")
         limit = cfg.get("slo.ttft_p50_ms")
         if limit is not None and candidate.median.get("ttft_p50_ms", math.inf) >= limit:
             return Decision(REVERT, gain, "MTP candidate misses TTFT p50 target")

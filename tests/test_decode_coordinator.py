@@ -84,3 +84,21 @@ def test_depth_decision_skips_low_yield_and_rejects_wrong_effective_depth():
     candidate, reason = choose_depth({"business": {"draft_depth": 3}}, record, {"env": {}}, Config({}))
     assert not candidate and "measurement noise" in reason
     assert verification([row], 4) is None
+
+def test_control_must_cover_configured_decode_replicas_even_if_one_is_always_missing():
+    from rsi_ascend.config import Config
+    from rsi_ascend.mtp_trial import choose_depth
+
+    cfg = Config({"server": {"readiness": [{"name": name, "url": f"http://localhost:{8000 + i}/health"}
+                                          for i, name in enumerate(("prefill", "decode-0", "decode-1"))]}})
+    decision = {"business": {"draft_depth": 3}}
+    stage = {"counters": {"spec_decode_num_drafts_total": 100, "spec_decode_num_draft_tokens_total": 300,
+                          "spec_decode_num_accepted_tokens_total": 150}}
+    row = {"pd_stages": {"decode-0": stage, "prefill": {}}}
+    record = {"accuracy_details": {"gpqa": 66, "mme": 2450}, "rounds": [row, row]}
+    plan, reason = choose_depth(decision, record, {"env": {}}, cfg)
+    assert plan is None and "decode-1" in reason
+    row["pd_stages"]["decode-1"] = stage
+    plan, _ = choose_depth(decision, record, {"env": {}}, cfg)
+    assert plan["roles"] == ["decode-0", "decode-1"]
+    assert plan["verifications"] == 400

@@ -53,6 +53,11 @@ def choose_depth(decision, record, stack, cfg):
     observed = verification(record.get("rounds"), depth)
     if not observed:
         return None, "missing or inconsistent control verification counters"
+    expected_roles = {entry["name"] for entry in cfg.get("server.readiness", [])
+                      if entry["name"].startswith("decode")}
+    if expected_roles and set(observed["roles"]) != expected_roles:
+        return None, (f"Decode counter coverage differs from target: expected {sorted(expected_roles)}, "
+                      f"observed {observed['roles']}")
     trial = decision.get("mtp_trial", {}).get("depth") if decision.get("priority") == "mtp" else depth + 1
     if trial not in (1, 2, 3, 4, 5) or trial == depth:
         return None, "no eligible alternate depth on the PD launcher"

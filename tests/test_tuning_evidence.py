@@ -106,3 +106,22 @@ def test_measurer_collects_runtime_identity_before_benchmark(tmp_path, probe_out
     else:
         assert record.runtime_digests == {"workload": probe_output}
         assert record.rounds
+
+
+@pytest.mark.parametrize(("initial", "control", "candidate", "verdict"), [
+    (65, 67, 66, REVERT),
+    (67, 65, 66, REVERT),
+    (65, 67, 67, KEEP),
+])
+def test_mtp_preserves_accuracy_of_initial_baseline_and_measured_control(initial, control, candidate, verdict):
+    cfg = Config({"objective": {"primary_metric": "tpot_avg_ms", "incremental_improvement": True,
+                                "accuracy": {"commands": {"gpqa": "eval", "mme": "eval"}, "tolerance": 2}}})
+    def record(label, ms, gpqa):
+        metrics = {"tpot_avg_ms": ms, "success_rate": 1.0}
+        return MeasurementRecord(label, label, metrics, False, None, rounds=[metrics, metrics],
+                                 accuracy_details={"gpqa": gpqa, "mme": 2450})
+
+    result = decide(cfg, record("candidate", 12.0, candidate), reference_metric=13.0,
+                    reference_record=record("control", 13.0, control), cycle=1, primary_only=True,
+                    reference_accuracy=None, reference_accuracy_details={"gpqa": initial, "mme": 2450})
+    assert result.verdict == verdict
