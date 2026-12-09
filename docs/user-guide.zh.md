@@ -321,3 +321,11 @@ MTP 使用 PD 启动脚本已有的 `RSI_PD_DECODE_MTP_TOKENS`，只改变 D 的
 报告逐个列出相同形状的探针用例，并计算所有专家的计数绝对差之和，除以两组 token 路由数之和。0 表示每个专家计数完全相同，1 表示完全不相交。该值同时反映总负载和专家分配差异，不自动判定性能。相同计数仍可能有不同的输入排列、激活 mask 或运行时步长。
 
 在 `replay-decode` 加上 `--production-routing <采样.json> --control-probe <目录>` 会将报告和摘要附入同契约的实验包；任一来源标记为 synthetic 时，报告保留 synthetic 标记。可运行 `python -m examples.simulate_probe_routing --bundle <已有回放包> --out <新目录>` 生成一组带标记的离线输入和报告，查看完整文件格式。
+
+### Decode 小收益的跨会话晋升与中断恢复
+
+归档 Decode 回放以 TPOT 为主指标并启用增量优化时，在噪声带内取得正收益、逐轮完成率和 QPS、TTFT 及 GPQA/MME 达标的候选可保留在本会话。收尾时 coordinator 独立启动 A1、B1、B2、A2，其中 A 为首个小收益改动前的控制栈，B 为最终候选栈。每次启动均压测并跑精度；两对的 TPOT 都下降、两套精度均守住且加载的工作负载和算子摘要匹配，才将复验后的候选 TPOT 写入配方库。查看 summary.json 的 decode_promotion（promoted 或 unconfirmed）及各轮证据。预算不足或复验不通过时，保留本地候选和原有配方。
+
+用原 target 和工作目录继续 run 可复用已完成的压测轮次。AscendC orchestrator 和完整 Triton 插件可按原 workflow 工作目录重新读取判定；会话、父版本、任务或输入发生变化会阻止旧结果进入当前实验。源码/安装正在集成、尚未保存测量断点，或使用无重连接口的 agent 时，仍需核查原任务。不要并发运行同一个 Decode 工作目录。
+
+归档 Decode 算子候选在 state.json 和 decode_route.history 中记录 source_snapshot。用 `rsi-ascend restore-decode-source --checkout <本地仓库> --base-commit <提交> --patch <candidate.patch> --sha256 <摘要> --out <新目录>` 可在拥有该提交的新会话恢复源码。部署所需的算子二进制仍需按原环境构建或取回，并验证实际加载摘要。

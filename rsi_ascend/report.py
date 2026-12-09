@@ -42,6 +42,7 @@ def build_summary(cfg: Config, state: SessionState, *, stop_reason: str | None) 
         "baseline_runtime_digests": baseline_record.runtime_digests if baseline_record else {},
         "final_runtime_digests": final_record.get("runtime_digests", {}),
         "decode_route": state.memory.get("decode_route"),
+        "decode_promotion": state.memory.get("decode_promotion"),
         "target_contract": state.memory.get("target_contract"),
         "measurement_runs": state.counters.get("measurement_runs"),
         "measurement_card_hours": measurement_card_hours(cfg, state, "measurement_seconds"),

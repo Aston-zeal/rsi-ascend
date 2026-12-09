@@ -14,11 +14,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .util import write_json_atomic, write_text_atomic
+from .util import sha256_hex, write_json_atomic, write_text_atomic
 
 # cannbot-skills that cover operator profiling and optimization on Ascend.
 CANNBOT_KERNEL_SKILLS: tuple[str, ...] = (
@@ -294,7 +294,6 @@ class CannbotOrchestratorBridge(KernelBridge):
     def run(self, task: KernelTask, *, workspace: Path, worktree: Path, timeout_s: float) -> KernelResult:
         root = Path(str(self.cfg.require("cannbot.root"))).expanduser().resolve()
         orchestrator = root / "harness" / "workflow-orchestrator" / "scripts" / "orchestrator.py"
-        poll = root / "harness" / "workflow-orchestrator" / "scripts" / "poll_workflow.py"
         if not orchestrator.is_file():
             return KernelResult(ok=False, backend=self.name, error=f"cannbot orchestrator not found under {root}")
         workspace.mkdir(parents=True, exist_ok=True)
@@ -303,6 +302,8 @@ class CannbotOrchestratorBridge(KernelBridge):
         run_dir.mkdir(parents=True, exist_ok=True)
         provider = str(self.cfg.get("cannbot.provider", "opencode"))
         prompt = f"Run ops-perf-optimize with {request_path}, fully automatic."
+        receipt = self._receipt(task, workspace, worktree)
+        write_json_atomic(workspace / "delegate-receipt.json", receipt)
         result = self.executor.run(
             ["python3", str(orchestrator), "--yaml", str(workflow_path), "--work-dir", str(run_dir), "--provider", provider, "--prompt", prompt],
             cwd=str(root),
@@ -310,6 +311,26 @@ class CannbotOrchestratorBridge(KernelBridge):
         )
         if not result.ok:
             return KernelResult(ok=False, backend=self.name, error=f"orchestrator exited {result.returncode}: {result.stderr[-1500:]}", text=result.stdout)
+        return self._poll(workspace, timeout_s)
+
+    def _receipt(self, task, workspace, worktree):
+        return {"task_sha256": sha256_hex(asdict(task)), "worktree": str(worktree.resolve()),
+                "run_dir": str((workspace / "run").resolve()), "backend": self.name,
+                "request_sha256": sha256_hex((workspace / "optimization-request.json").read_text(encoding="utf-8")),
+                "workflow_sha256": sha256_hex((workspace / "workflow.yaml").read_text(encoding="utf-8"))}
+
+    def resume(self, task, *, workspace, worktree):
+        if json.loads((workspace / "delegate-receipt.json").read_bytes()) != self._receipt(task, workspace, worktree):
+            raise ValueError("saved CANNBot run does not match the pending task")
+        result = self._poll(workspace, float(self.cfg.get("agent.turn_timeout_s", 900)))
+        if not result.ok:
+            raise RuntimeError(f"saved CANNBot task has no passing final verdict: {result.error}")
+        return result
+
+    def _poll(self, workspace, timeout_s):
+        root = Path(str(self.cfg.require("cannbot.root"))).expanduser().resolve()
+        poll = root / "harness" / "workflow-orchestrator" / "scripts" / "poll_workflow.py"
+        run_dir = workspace / "run"
         status = self.executor.run(["python3", str(poll), "--work-dir", str(run_dir)], cwd=str(root), timeout_s=max(60.0, timeout_s))
         artifacts = sorted(str(path) for path in run_dir.rglob("*") if path.is_file())
         report: dict[str, Any] = {"exit_code": status.returncode, "stdout_tail": status.stdout[-2000:]}

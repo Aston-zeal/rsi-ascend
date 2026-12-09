@@ -133,6 +133,34 @@ def reset_worktree(worktree: Path) -> None:
     _git(["clean", "-fdx", "--", "."], cwd=worktree)
 
 
+def snapshot_source(worktree: Path, diff: str, destination: Path):
+    from .util import write_text_atomic
+    import hashlib
+
+    write_text_atomic(destination, diff)
+    return {"base_commit": _git(["rev-parse", "HEAD"], worktree).strip(),
+            "file": str(destination.resolve()), "sha256": hashlib.sha256(destination.read_bytes()).hexdigest()}
+
+
+def restore_source(args):
+    """Rebuild the retained source tree at its exact parent commit in a fresh directory."""
+    import hashlib
+
+    patch = Path(args.patch).read_bytes()
+    if hashlib.sha256(patch).hexdigest() != args.sha256 or not re.fullmatch("[0-9a-f]{40,64}", args.base_commit):
+        raise SystemExit("invalid patch digest or base commit")
+    dest = Path(args.out).resolve()
+    if dest.exists():
+        raise SystemExit("restore destination already exists")
+    _git(["worktree", "add", "--detach", str(dest), args.base_commit], args.checkout)
+    try:
+        apply_patch(dest, patch.decode("utf-8"))
+    except BaseException:
+        _git(["worktree", "remove", "--force", str(dest)], args.checkout)
+        raise
+    print(f"Restored source worktree at {dest}")
+
+
 def remove_worktree(cfg: Any, worktree: Path) -> None:
     checkout = checkout_root(cfg)
     if checkout is None:

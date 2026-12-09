@@ -8,6 +8,7 @@ and accuracy gates, and only then decides whether a candidate stays.
 from __future__ import annotations
 
 import math
+import json
 import re
 import statistics
 import time
@@ -19,7 +20,7 @@ from typing import Any
 from .config import Config
 from .executor import ExecError, Executor
 from .state import KEEP, REVERT, STACK, MeasurementRecord
-from .util import fingerprint
+from .util import fingerprint, write_json_atomic
 
 METRIC_KEYS = (
     "output_tps",
@@ -404,6 +405,7 @@ class Measurer:
         *,
         needs_accuracy: bool,
         out_dir: str,
+        resume_key: str | None = None,
     ) -> MeasurementRecord:
         """Measure one stack configuration; never raises for a failed run (the record carries the error)."""
         fp = fingerprint(stack_config)
@@ -439,10 +441,20 @@ class Measurer:
                 metrics = self.bench.run_round(f"{label}-warmup{index + 1}", stack_fingerprint=fp, out_dir=out_dir)
                 self._with_qps_per_card(metrics)
             rounds: list[dict[str, Any]] = []
-            for index in range(int(self.cfg.get("measurement.repeats", 3))):
+            repeats = int(self.cfg.get("measurement.repeats", 3))
+            checkpoint = local_out_dir / "completed-rounds.json"
+            identity = fingerprint([resume_key, label, fp, record.runtime_digests, repeats])
+            if resume_key and checkpoint.exists():
+                saved = json.loads(checkpoint.read_bytes())
+                if saved.get("identity") != identity or len(saved["rounds"]) > repeats:
+                    raise BenchError("saved measurement rounds belong to a different runtime or experiment")
+                rounds = saved["rounds"]
+            for index in range(len(rounds), repeats):
                 metrics = self.bench.run_round(f"{label}-r{index + 1}", stack_fingerprint=fp, out_dir=out_dir)
                 metrics = self._with_qps_per_card(metrics)
                 rounds.append(metrics.to_dict())
+                if resume_key:
+                    write_json_atomic(checkpoint, {"identity": identity, "rounds": rounds})
             record.rounds = rounds
             record.median = {}
             for key in METRIC_KEYS:

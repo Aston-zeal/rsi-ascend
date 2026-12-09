@@ -301,6 +301,11 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("--bundle", required=True)
     verify.add_argument("--sha256", required=True)
     verify.set_defaults(func=verify_command)
+    from .worktree import restore_source
+    restore = sub.add_parser("restore-decode-source", help="rebuild a saved decode source patch in a fresh local worktree")
+    for flag in ("checkout", "base-commit", "patch", "sha256", "out"):
+        restore.add_argument("--" + flag, required=True)
+    restore.set_defaults(func=restore_source)
 
     from .routing_evidence import compare_command
     routing = sub.add_parser("compare-probe-routing", help="compare production and control probe expert counts locally")

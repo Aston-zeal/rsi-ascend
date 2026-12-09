@@ -7,6 +7,9 @@ benchmark. The planner proposes; the coordinator disposes.
 from __future__ import annotations
 
 import time
+import hashlib
+import json
+import sqlite3
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -37,7 +40,7 @@ from .mtp_trial import DEPTH_ENV, choose_depth, verification
 from .profiler import pd_stage_evidence
 from .prompt import build_prompt, load_prompt, system_prompt
 from .stack import stack_config_at
-from .state import KEEP, REVERT, STACK, AttemptRecord, EventLog, MeasurementRecord, SessionState, StackStep, load_state
+from .state import KEEP, REVERT, STACK, AttemptRecord, EventLog, MeasurementRecord, SessionState, StackStep
 from .time_budget import Budget
 from .util import fingerprint, sha256_hex, short, utcnow
 from .worktree import (
@@ -84,8 +87,11 @@ class Coordinator:
         if self.state_path.exists():
             if not resume:
                 raise CoordinatorError(f"{self.state_path} already exists; pass --resume to continue that session or choose another work_dir")
-            self.state = load_state(self.state_path)
+            saved = self.state_path.read_bytes()
+            self._loaded_state_digest = hashlib.sha256(saved).digest()
+            self.state = SessionState.from_dict(json.loads(saved))
         else:
+            self._loaded_state_digest = None
             self.state = SessionState(
                 session_id=str(cfg.get("session.name") or self._default_session_id()),
                 created_unix=utcnow(),
@@ -102,7 +108,6 @@ class Coordinator:
         self.probe_bundle = None
         decision_path = cfg.get("profile.decode_replay_decision")
         if decision_path:
-            import json
             path = Path(decision_path)
             if not path.is_absolute() and cfg.source:
                 path = cfg.source.parent / path
@@ -285,6 +290,8 @@ class Coordinator:
     def _save(self) -> None:
         self.budget.tick()
         self.state.save(self.state_path)
+        if self.decode_decision:
+            self._loaded_state_digest = hashlib.sha256(self.state_path.read_bytes()).digest()
 
     def _enter(self, phase: str, reason: str) -> None:
         self.budget.tick()
@@ -354,6 +361,23 @@ class Coordinator:
 
     # ----- the session ------------------------------------------------------------------
     def run(self) -> SessionState:
+        if not self.decode_decision:
+            return self._run_session()
+        # A crashed process releases the SQLite writer lock, including on Windows.
+        lock = sqlite3.connect(self.work_dir / "decode-writer.sqlite3", timeout=0)
+        try:
+            try:
+                lock.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                raise CoordinatorError("cannot acquire exclusive decode session writer") from exc
+            current = hashlib.sha256(self.state_path.read_bytes()).digest() if self.state_path.exists() else None
+            if current != self._loaded_state_digest:
+                raise CoordinatorError("decode session advanced since load; reopen the current state")
+            return self._run_session()
+        finally:
+            lock.close()
+
+    def _run_session(self) -> SessionState:
         problems = self.check()
         if problems:
             raise CoordinatorError("session cannot start:\n  - " + "\n  - ".join(problems))
@@ -721,10 +745,19 @@ class Coordinator:
             or state.phase == "ENABLEMENT"
             or state.baseline_accuracy is None
         )
-        record = self.measurer.measure(candidate, f"{attempt_id}-{name}", needs_accuracy=needs_accuracy, out_dir=self._out_dir(f"{attempt_id}-{name}"))
-        self._update_round_cost(record)
         route = state.memory.get("decode_route", {})
         mtp = route.get("next") == "mtp" and route.get("in_flight") == attempt_id
+        options = {}
+        if mtp:
+            pending = {"stage": "depth", "id": attempt_id, "direction": "mtp", "intent": asdict(intent),
+                       "session": state.session_id, "parent": fingerprint(state.current_record),
+                       "stack": fingerprint(stack_config_at(state, self.cfg))}
+            route["pending"] = pending
+            self._save()
+            options["resume_key"] = fingerprint(pending)
+        record = self.measurer.measure(candidate, f"{attempt_id}-{name}", needs_accuracy=needs_accuracy,
+                                       out_dir=self._out_dir(f"{attempt_id}-{name}"), **options)
+        self._update_round_cost(record)
         if mtp:
             observed = verification(record.rounds, route["mtp_control"]["trial_depth"])
             route["mtp_candidate"] = observed
@@ -812,6 +845,27 @@ class Coordinator:
                 else:
                     decision = Decision(KEEP, decision.gain_pct, decision.reason + " (confirmed by an independent re-measurement)")
             status, reason, gain = decision.verdict, decision.reason, decision.gain_pct
+            if (self.decode_decision and self._metric() == "tpot_avg_ms"
+                    and self.cfg.get("objective.incremental_improvement", False)
+                    and 0 < gain <= float(self.cfg.get("measurement.noise_pct", 3.0))
+                    and (status == KEEP or (decision.performance_rejected
+                         and decision.reason == "no target metric showed a measurable improvement"))):
+                from .decode_promotion import leg_problem
+
+                parent = stack_config_at(state, self.cfg)
+                prior = state.current_record or {}
+                expected = {"stack_fingerprint": fp, "runtime_digests": record.runtime_digests}
+                problem = leg_problem(record, self.cfg, expected, state.current_accuracy_details)
+                if problem or prior.get("stack_fingerprint") != fingerprint(parent):
+                    status, reason = REVERT, problem or "parent stack identity changed"
+                else:
+                    state.memory.setdefault("decode_promotion_control", {
+                        "config": parent, "stack_fingerprint": prior["stack_fingerprint"],
+                        "runtime_digests": prior["runtime_digests"],
+                        **({"depth": state.memory["decode_route"]["mtp_control"]["depth"],
+                            "roles": state.memory["decode_route"]["mtp_control"]["roles"]} if primary_only else {}),
+                    })
+                    status, reason = KEEP, "retained in session; independent A/B/B/A required for recipe promotion"
             if status == KEEP:
                 state.stack.append(StackStep(name=name, lever=lever, change=change, fingerprint=fp, verdict=KEEP, gain_pct=gain or 0.0, measurement=record))
                 state.current_metric = value
@@ -981,9 +1035,17 @@ class Coordinator:
         else:
             candidate["env"]["PYTHONPATH"] = str(worktree)
 
-        record = self.measurer.measure(
-            candidate, f"{attempt_id}-{name}", needs_accuracy=True, out_dir=self._out_dir(f"{attempt_id}-{name}")
-        )
+        route = state.memory.get("decode_route", {})
+        pending = route.get("pending")
+        if pending and route.get("in_flight") == attempt_id and lever == "kernel":
+            from .worktree import snapshot_source
+
+            change["source_snapshot"] = snapshot_source(worktree, diff, self.work_dir / "kernel" / attempt_id / "candidate.patch")
+            pending.update(stage="measurement", candidate=candidate, change=change, name=name)
+            self._save()
+            return self._measure_decode_kernel(intent, pending)
+        record = self.measurer.measure(candidate, f"{attempt_id}-{name}", needs_accuracy=True,
+                                       out_dir=self._out_dir(f"{attempt_id}-{name}"))
         self._update_round_cost(record)
         status = self._judge(
             intent,
@@ -1016,6 +1078,21 @@ class Coordinator:
                         raise ValueError("routing comparison digest or filename mismatch")
             except (KeyError, TypeError, ValueError, OSError) as exc:
                 raise CoordinatorError(f"invalid frozen probe: {exc}") from exc
+
+    def _measure_decode_kernel(self, intent, pending):
+        self._verify_probe_bundle()
+        candidate, change, name = (pending[k] for k in ("candidate", "change", "name"))
+        if sha256_hex(worktree_diff(Path(change["worktree"]))) != change["patch_digest"]:
+            raise CoordinatorError("saved candidate patch changed before measurement")
+        label = f"{change['attempt']}-{name}"
+        record = self.measurer.measure(candidate, label, needs_accuracy=True, out_dir=self._out_dir(label),
+                                       resume_key=fingerprint([self.state.session_id, pending]))
+        self._update_round_cost(record)
+        status = self._judge(intent, name=name, lever="kernel", change=change, candidate=candidate,
+                             record=record, accuracy_required=True)
+        if status not in (KEEP, STACK):
+            self._revert_step(StackStep(name, "kernel", change, fingerprint(candidate), status, 0))
+        return status, record
 
     def _dispatch_kernel(self, intent: Intent) -> str:
         state = self.state
@@ -1069,7 +1146,31 @@ class Coordinator:
         linked = self.kernel_bridge.prepare(worktree)
         timeout_s = self.kernel_bridge.task_timeout_s(task, float(self.cfg.get("agent.turn_timeout_s", 900)) * 2)
         self._verify_probe_bundle()
+        route = state.memory.get("decode_route", {})
+        if route.get("in_flight") == attempt_id:
+            route["pending"] = {
+                "stage": "delegated", "id": attempt_id, "direction": route["next"], "intent": asdict(intent),
+                "session": state.session_id, "parent": fingerprint(state.current_record),
+                "stack": fingerprint(stack_config_at(state, self.cfg)), "backend": self.kernel_bridge.name,
+                "worktree": str(worktree), "remote": ({**asdict(remote_worktree), "local_path": str(worktree)}
+                                                      if remote_worktree else None),
+                "task": asdict(task),
+            }
+            self._save()
         result = self.kernel_bridge.run(task, workspace=workspace, worktree=worktree, timeout_s=timeout_s)
+        return self._finish_kernel(intent, task, result, workspace, worktree, remote_worktree, linked)
+
+    def _finish_kernel(self, intent, task, result, workspace, worktree, remote_worktree, linked):
+        state = self.state
+        attempt_id = state.next_attempt_id()
+        name = str(intent.payload.get("kernel") or "kernel")[:60]
+        pending = state.memory.get("decode_route", {}).get("pending")
+        if pending:
+            if (pending["id"] != attempt_id or workspace.name != attempt_id
+                    or asdict(task) != pending["task"] or pending["parent"] != fingerprint(state.current_record)):
+                raise CoordinatorError("late kernel result does not match the active parent or attempt")
+            pending["stage"] = "integrating"
+            self._save()
         try:
             self._verify_probe_bundle()
         except CoordinatorError as exc:
@@ -1086,6 +1187,39 @@ class Coordinator:
             task_text=result.text, task_error=result.error, remote_worktree=remote_worktree,
         )
         return status
+
+    def _recover_decode(self, route):
+        pending = route.get("pending") or {}
+        if (pending.get("id") != route["in_flight"] or pending.get("id") != self.state.next_attempt_id()
+                or pending.get("direction") != route["next"] or pending.get("session") != self.state.session_id
+                or pending.get("parent") != fingerprint(self.state.current_record)
+                or pending.get("stack") != fingerprint(stack_config_at(self.state, self.cfg))):
+            raise CoordinatorError("interrupted decode task lacks a matching saved parent and attempt")
+        self._verify_probe_bundle()
+        intent = Intent(**pending["intent"])
+        if pending["stage"] == "depth" and route["next"] == "mtp":
+            self._dispatch_explore(intent)
+            return
+        if pending.get("backend") != self.kernel_bridge.name:
+            raise CoordinatorError("saved kernel backend differs from the active target")
+        if pending["stage"] == "measurement":
+            self._measure_decode_kernel(intent, pending)
+            return
+        resume = getattr(self.kernel_bridge, "resume", None)
+        if resume is None or pending["stage"] != "delegated":
+            raise CoordinatorError("kernel backend has no reconnectable task at the saved stage")
+        task = KernelTask(**pending["task"])
+        worktree = Path(pending["worktree"])
+        workspace = self.work_dir / "kernel" / pending["id"]
+        remote = None
+        if pending["remote"]:
+            from .remote_worktree import RemoteWorktree
+            remote = RemoteWorktree(**{**pending["remote"], "local_path": worktree})
+        try:
+            result = resume(task, workspace=workspace, worktree=worktree)
+        except (ValueError, OSError, RuntimeError) as exc:
+            raise CoordinatorError(f"could not reconnect decode attempt {pending['id']}: {exc}") from exc
+        self._finish_kernel(intent, task, result, workspace, worktree, remote, [])
 
     # ----- phases with a turn pump -----------------------------------------------------------
     def _enablement(self) -> None:
@@ -1136,7 +1270,10 @@ class Coordinator:
                 # State can contain a completed judgment if interrupted just before routing it.
                 attempt = next((a for a in state.attempts if a.id == attempt_id), None)
                 if attempt is None:
-                    raise CoordinatorError(f"decode attempt {attempt_id} was interrupted before its verdict; inspect the saved worktree and logs before retrying")
+                    self._recover_decode(route)
+                    attempt = state.attempts[-1]
+                    if attempt.id != attempt_id:
+                        raise CoordinatorError("reconnected decode task returned a different attempt")
             else:
                 self.budget.tick()
                 if state.stop_reason or self.budget.remaining_phase_s() <= 0:
@@ -1176,7 +1313,18 @@ class Coordinator:
                     raise CoordinatorError("decode route could not reconcile its attempt id")
             route["history"].append({"direction": direction, "attempt": attempt.id,
                                      "verdict": attempt.status, "reason": attempt.reason})
+            pending = route.get("pending", {})
+            if pending.get("backend"):
+                workspace = self.work_dir / "kernel" / attempt.id
+                entry = route["history"][-1]
+                entry["backend"] = pending["backend"]
+                receipt = workspace / "delegate-receipt.json"
+                if receipt.is_file():
+                    entry["delegate_receipt"] = str(receipt)
+                entry["source_snapshot"] = pending.get("change", {}).get("source_snapshot")
+                entry["runtime_digests"] = attempt.candidate.runtime_digests if attempt.candidate else {}
             route.pop("in_flight")
+            route.pop("pending", None)
             if direction != "mtp" and attempt.status == REVERT and attempt.performance_rejected:
                 tried = {item["direction"] for item in route["history"]}
                 route["next"] = next((name for name in ("expert_gemm", "communication_overlap") if name not in tried), "mtp")
@@ -1317,6 +1465,24 @@ class Coordinator:
         if state.current_metric is not None and state.stack:
             best_config = stack_config_at(state, self.cfg)
             stack_fp = fingerprint(best_config)
+        recipe_metric = state.current_metric
+        control = state.memory.get("decode_promotion_control")
+        if best_config and control:
+            from .decode_promotion import qualify
+
+            current = state.current_record or {}
+            expected = {"A": {k: control[k] for k in ("stack_fingerprint", "runtime_digests")},
+                        "B": {"stack_fingerprint": stack_fp, "runtime_digests": current.get("runtime_digests", {})}}
+            if "depth" in control:
+                expected["A"].update(depth=control["depth"], roles=control["roles"])
+            depth = state.memory.get("decode_route", {}).get("mtp_control", {})
+            if depth and DEPTH_ENV in best_config["env"]:
+                expected["B"].update(depth=int(best_config["env"][DEPTH_ENV]), roles=depth["roles"])
+            journal = qualify(self, control["config"], best_config, expected, state.baseline_accuracy_details)
+            if journal["status"] == "promoted":
+                recipe_metric = journal["metric"]
+            else:
+                best_config = stack_fp = recipe_metric = None
         if kb is not None and state.identity:
             from .recipe_kb import Lesson, RecipeIdentity
 
@@ -1326,7 +1492,7 @@ class Coordinator:
                     session_id=state.session_id,
                     lessons=[Lesson(**item) for item in lessons],
                     best_config=best_config,
-                    best_metric=state.current_metric,
+                    best_metric=recipe_metric,
                     metric_name=self._metric(),
                     stack_fingerprint=stack_fp,
                 )

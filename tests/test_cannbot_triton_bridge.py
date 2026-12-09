@@ -70,6 +70,25 @@ def make_root(tmp_path: Path) -> Path:
     return root
 
 
+def test_reconnect_polls_original_workflow_without_resubmitting(tmp_path, monkeypatch):
+    root = make_root(tmp_path)
+    worktree, relative = make_worktree(tmp_path)
+    executor = FakeExecutor()
+    bridge = CannbotTritonBridge(make_cfg(tmp_path, root), executor)
+    task = make_task(relative)
+    workspace = tmp_path / "run/kernel/original"
+    with monkeypatch.context() as patch:
+        def interrupt(*args):
+            raise KeyboardInterrupt
+        patch.setattr(bridge, "_collect", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            bridge.run(task, workspace=workspace, worktree=worktree, timeout_s=100)
+    calls = len(executor.calls)
+    result = bridge.resume(task, workspace=workspace, worktree=worktree)
+    assert result.ok and len(executor.calls) == calls + 1
+    assert "poll_workflow.py" in join_command(executor.calls[-1]["command"])
+
+
 def make_cfg(tmp_path: Path, root: Path, **override) -> Config:
     data = {
         "session": {"work_dir": str(tmp_path / "run"), "budget_minutes": 300},

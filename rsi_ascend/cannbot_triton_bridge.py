@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import asdict
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .kernel_bridge import KernelBridge, KernelResult, KernelTask
-from .util import deep_merge, write_json_atomic, write_text_atomic
+from .util import deep_merge, sha256_hex, write_json_atomic, write_text_atomic
 
 PLUGIN_NAME = "triton-op-generator"
 TARGET_PREFIX = "vllm_ascend/ops/triton/"
@@ -128,8 +129,6 @@ class CannbotTritonBridge(KernelBridge):
         return True, "", log
 
     def run(self, task: KernelTask, *, workspace: Path, worktree: Path, timeout_s: float) -> KernelResult:
-        from .cannbot_triton import harvest_triton_artifacts, sync_triton_generated
-
         try:
             target, target_relative = self._target(worktree, task)
         except ValueError as exc:
@@ -174,6 +173,10 @@ class CannbotTritonBridge(KernelBridge):
         write_text_atomic(workflow_path, json.dumps(workflow, indent=2, ensure_ascii=False))
         run_dir = workspace / "orchestrator"
         run_dir.mkdir(parents=True, exist_ok=True)
+        write_json_atomic(workspace / "delegate-receipt.json", {
+            "task": sha256_hex(asdict(task)), "target": str(target), "before_sha": before_sha,
+            "run_dir": str(run_dir.resolve()), "workflow_sha": _sha256(workflow_path),
+        })
         result = self.executor.run(
             [
                 "python3",
@@ -199,8 +202,28 @@ class CannbotTritonBridge(KernelBridge):
                 text=result.stdout,
                 artifacts=["install.log", "orchestrator.log", "workflow.yaml"],
             )
+        return self._collect(workspace, worktree, target, target_relative, before_sha, poll)
+
+    def resume(self, task, *, workspace, worktree):
+        target, relative = self._target(worktree, task)
+        receipt = json.loads((workspace / "delegate-receipt.json").read_bytes())
+        if (receipt["task"] != sha256_hex(asdict(task)) or receipt["target"] != str(target)
+                or receipt["run_dir"] != str((workspace / "orchestrator").resolve())
+                or receipt["workflow_sha"] != _sha256(workspace / "workflow.yaml")):
+            raise ValueError("saved Triton workflow differs from the pending task")
+        root = Path(str(self.cfg.require("cannbot.root"))).expanduser().resolve()
+        poll = root / "harness/workflow-orchestrator/scripts/poll_workflow.py"
+        return self._collect(workspace, worktree, target, relative, receipt["before_sha"], poll, reconnect=True)
+
+    def _collect(self, workspace, worktree, target, target_relative, before_sha, poll, reconnect=False):
+        from .cannbot_triton import harvest_triton_artifacts, sync_triton_generated
+
+        project = workspace / "project"
+        run_dir = workspace / "orchestrator"
         status = self.executor.run(["python3", str(poll), "--work-dir", str(run_dir)], cwd=str(project), timeout_s=300.0)
         write_text_atomic(workspace / "poll.log", status.stdout + "\n" + status.stderr)
+        if reconnect and not status.ok:
+            raise RuntimeError(f"saved Triton task has no passing final verdict (exit {status.returncode})")
 
         artifacts = harvest_triton_artifacts(project, require_single_launch=bool(self.cfg.get("cannbot.single_launch_required", False)))
         base_artifacts = ["install.log", "orchestrator.log", "poll.log", "workflow.yaml"]
