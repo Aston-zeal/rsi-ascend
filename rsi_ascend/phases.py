@@ -68,9 +68,10 @@ def kernel_available(state: SessionState, cfg: Config, budget: Budget) -> tuple[
 def sweep_available(cfg: Config, budget: Budget) -> tuple[bool, str]:
     if not cfg.get("sweep.enabled", False):
         return False, "sweep disabled"
-    if not cfg.get("sweep.points"):
+    if not cfg.get("sweep.points") and not cfg.get("sweep.capacity"):
         return False, "sweep enabled without points"
-    if budget.remaining_session_s() - budget.close_reserve_s() < budget._measurement_cost_s() * len(cfg.get("sweep.points") or []):
+    points = len(cfg.get("sweep.points") or []) + int(bool(cfg.get("sweep.capacity")))
+    if budget.remaining_session_s() - budget.close_reserve_s() < budget._measurement_cost_s() * points:
         return False, "not enough session time for the sweep"
     return True, "sweep points defined"
 

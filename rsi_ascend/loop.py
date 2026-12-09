@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 import hashlib
 import json
+import math
 import sqlite3
 from dataclasses import asdict
 from pathlib import Path
@@ -1378,8 +1379,82 @@ class Coordinator:
             self._update_round_cost(record)
             results.append({"point": point, "median": record.median, "slo_ok": record.slo_ok, "error": record.error})
         state.memory["sweep"] = results
+        if self.cfg.get("sweep.capacity"):
+            self._capacity_sweep()
         state.post("sweep_done", results=results)
         self._enter("CYCLE_END", "sweep complete")
+
+    def _capacity_sweep(self):
+        from .bench import make_bench_runner
+        from .capacity import analyze, positive
+
+        cfg, state = self.cfg, self.state
+        settings = cfg.get("sweep.capacity")
+        start, lo, hi = [positive(settings[k], k) for k in ("start_rps", "min_rps", "max_rps")]
+        width = positive(settings.get("resolution_rps", .05), "resolution_rps")
+        count = settings.get("max_points", 8)
+        if (not lo <= start <= hi or type(count) is not int or count < 1
+                or cfg.get("measurement.repeats") < 2
+                or cfg.get("bench.kind") not in ("business-mm", "vllm-bench-serve", "mock")):
+            raise CoordinatorError("capacity sweep requires bounded rates, two repeats and a rate-aware benchmark")
+        stack = stack_config_at(state, cfg)
+        limits = {"cards": cfg.get("server.total_cards"), "ttft": cfg.get("slo.ttft_p50_ms"),
+                  "tpot": cfg.get("slo.tpot_avg_ms")}
+        workload = cfg.section("workload")
+        key = fingerprint([state.session_id, state.cycle, stack, state.memory.get("target_contract"),
+                           settings, limits, workload, cfg.get("measurement.repeats")])
+        journal = state.memory.get("capacity_sweep", {})
+        if journal.get("identity") != key:
+            journal = {"identity": key, "points": []}
+            state.memory["capacity_sweep"] = journal
+        points = journal["points"]
+        while True:
+            report = analyze(points, **limits)
+            report["identity"] = key
+            report["data_kind"] = "synthetic" if cfg.get("bench.kind") == "mock" else "measured"
+            report["runtime_digests"] = journal.get("runtime_digests", {})
+            report["workload"] = workload
+            report["stack_fingerprint"] = fingerprint(stack)
+            state.memory["slo_capacity"] = report
+            if journal.get("error"):
+                report["stop_reason"] = journal["error"]
+                break
+            if len(points) >= count or report["status"] in ("mixed", "nonmonotonic", "unreplicated"):
+                break
+            rate = start if not points else min(hi, max(lo, report["next_offered_rps"]))
+            bracket = report.get("offered_rps_bracket")
+            if bracket and bracket[1] - bracket[0] <= width:
+                report["stop_reason"] = "offered-rate bracket reached configured resolution"
+                break
+            if any(p["offered_rps"] == rate for p in points):
+                report["stop_reason"] = "configured rate boundary reached"
+                break
+            denied, reason = self.budget.admit(self.budget.expected_cost_s(Intent("rebaseline")))
+            if denied:
+                report["stop_reason"] = reason
+                break
+            point_cfg = Config({**cfg.data, "workload": {**workload, "request_rate": rate}})
+            bench = make_bench_runner(point_cfg, self.executor)
+            measurer = Measurer(point_cfg, self.executor, bench=bench, accuracy=self.accuracy,
+                                launcher=self.launcher, log=self._on_log)
+            label = f"capacity-{key}-{len(points) + 1}"
+            record = measurer.measure(stack, label, needs_accuracy=False, out_dir=self._out_dir(label), resume_key=key)
+            self._update_round_cost(record)
+            if record.error or (points and record.runtime_digests != journal["runtime_digests"]):
+                journal["error"] = record.error or "runtime identity changed across load points"
+            else:
+                point = {"offered_rps": rate, "rounds": record.rounds}
+                try:
+                    requested = point_cfg.get("workload.num_prompts")
+                    if any(not math.isclose(r["completed"] / requested, r["success_rate"]) for r in record.rounds):
+                        raise ValueError("round does not match the requested workload size")
+                    analyze([point], **limits)
+                except (ValueError, KeyError, TypeError) as exc:
+                    journal["error"] = f"incomplete capacity measurement at {rate:g} RPS: {exc}"
+                else:
+                    points.append(point)
+                    journal["runtime_digests"] = record.runtime_digests
+            self._save()
 
     def _cycle_end(self) -> None:
         state = self.state

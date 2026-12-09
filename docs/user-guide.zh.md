@@ -339,3 +339,25 @@ MTP 使用 PD 启动脚本已有的 `RSI_PD_DECODE_MTP_TOKENS`，只改变 D 的
 令 I=ops/HBM 字节，吞吐上限为 min(计算峰值, HBM 带宽 × I)，理想耗时为计算和访存所需时间的较大者。可选 duration_us 用于计算实测吞吐和达到模型上限的比例。above_model_ceiling 提示核对口径、峰值或缓存假设。单 die 输入不可混用整卡、整机峰值；专家 GEMM 的 ops、访存量、时长必须属于同一范围。融合算子总时长不能冒充内部 GEMM 的时长。该模型未计入 HCCL、分发、同步及跨算子重叠，算子余量不能直接换算成 TPOT。
 
 在 W8A8 回放添加 `--roofline-input <json>` 会将模型结果及输入摘要写入 decision.json 和 CANNBot 实验单。除示例字段外，输入须给出对应的 kernel_sha256、workload_sha256，各样本的 rank 使用归档里的完整名称。没有配套数据时回放会列出补采项，沿用原有 profiling 排序。上机前可先用合成样本验证单位和判断分支。
+
+### 固定负载下的 SLO 容量
+
+`rsi-ascend slo-capacity --input A3-W8A8-target-completed-QPS.json --control moe-prefix --cards 8 --ttft-ms 550 --tpot-ms 9 --out capacity.json` 可离线分析既有 W8A8 业务轮次。分母为 P、D 合计物理卡数，每轮完成 QPS 按完成请求数除以含排空的墙钟时长计算。每个发送速率至少两轮，所有轮均完整完成且同时严格低于 TTFT p50、TPOT avg 门限才算达标。报告取达标档中各档最慢轮的最高完成 QPS/卡，以及重复越线档中最低观测完成 QPS/卡。后者是该轮观察值，不能充当硬件上限。
+
+在现有业务 target 上启用以下配置，保留原有模型、请求文件、并发上限、P/D 形态及物理卡数。每档重启服务、按原 warmup 和 repeats 压测，仅改变整套服务的发送 RPS。sweep.capacity 是可选项，启用时至少配置两轮正式测量以及两个正的延迟门限。
+
+```yaml
+slo:
+  ttft_p50_ms: 550
+  tpot_avg_ms: 9
+sweep:
+  enabled: true
+  capacity:
+    start_rps: 1.9
+    min_rps: 0.25
+    max_rps: 3.0
+    max_points: 8
+    resolution_rps: 0.05
+```
+
+只有通过点时提高发送速率，只有失败点时降低速率，有两侧数据后按发送速率二分。抵达配置范围、精度、点数或预算限制后结束。报告随 summary.json 和 report.md 保存。模型假设相邻档位的逐轮最差延迟随负载局部线性变化，用最先碰线的指标在两档实际完成 QPS/卡中位数之间插值。单档、重复轮结果矛盾、达标状态逆转、完成速率倒挂或边界有请求失败时不报告数值估计。这个结果针对指定请求分布、并发上限和压测时长；稳态到达流量需要相应的长时间窗口另行验证。容量扫描不更改配方和精度晋升判定。

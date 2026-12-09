@@ -297,6 +297,16 @@ def build_parser() -> argparse.ArgumentParser:
     replay.add_argument("--code-dir", required=True, help="future isolated source worktree path on the execution host")
     replay.set_defaults(func=replay_decode)
 
+    from .capacity import command as capacity_command
+    capacity = sub.add_parser("slo-capacity", help="estimate a latency-constrained capacity from W8A8 business rounds")
+    capacity.add_argument("--input", required=True, type=Path)
+    capacity.add_argument("--out", required=True, type=Path)
+    capacity.add_argument("--cards", required=True, type=int, help="total P and D physical cards")
+    capacity.add_argument("--control", default="moe-prefix")
+    capacity.add_argument("--ttft-ms", type=float, default=550)
+    capacity.add_argument("--tpot-ms", type=float, default=9)
+    capacity.set_defaults(func=capacity_command)
+
     from .roofline import command as roofline_command
     roofline = sub.add_parser("roofline", help="model compute and HBM ceilings for single-die operator samples")
     roofline.add_argument("--input", type=Path, required=True)

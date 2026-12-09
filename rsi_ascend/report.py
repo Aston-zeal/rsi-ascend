@@ -43,6 +43,7 @@ def build_summary(cfg: Config, state: SessionState, *, stop_reason: str | None) 
         "final_runtime_digests": final_record.get("runtime_digests", {}),
         "decode_route": state.memory.get("decode_route"),
         "decode_promotion": state.memory.get("decode_promotion"),
+        "slo_capacity": state.memory.get("slo_capacity"),
         "target_contract": state.memory.get("target_contract"),
         "measurement_runs": state.counters.get("measurement_runs"),
         "measurement_card_hours": measurement_card_hours(cfg, state, "measurement_seconds"),
@@ -183,6 +184,13 @@ def render_markdown(cfg: Config, state: SessionState, summary: dict[str, Any]) -
             value = (row.get("median") or {}).get(metric)
             lines.append(f"| `{row.get('point')}` | {_fmt(value)} | {row.get('slo_ok')} |")
         lines.append("")
+
+    if capacity := state.memory.get("slo_capacity"):
+        lines.extend(["## SLO 容量估算", "",
+                      f"最高已验证达标 QPS/物理卡：{_fmt(capacity['highest_verified_pass_qps_per_card'], 4)}",
+                      f"最低观测未达标 QPS/物理卡：{_fmt(capacity['lowest_observed_fail_qps_per_card'], 4)}",
+                      f"边界插值估计 QPS/物理卡：{_fmt(capacity['estimated_capacity_qps_per_card'], 4)}",
+                      f"负载扫描状态：{capacity['status']}（{capacity['data_kind']}）", ""])
 
     if state.kb_hit:
         lines.append("## 知识库")
