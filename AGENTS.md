@@ -59,6 +59,10 @@ logs, reports or commits. Passwords are read only from named environment
 variables. If the DSH process lacks a newly set environment variable, tell the
 user to restart DSH after setting it.
 
+Keep real SSH endpoints, tunnel mappings, account names and host-specific NIC
+addresses in ignored local targets. Use unconfigured SSH fields in tracked
+deployment templates and pass PD network settings to launch scripts at runtime.
+
 Run `rsi-ascend check --target <file> --config-only` before host probing.
 Only start real tuning after the user has reviewed the target and explicitly
 asked to run it. Use `docs/remote-execution.md` for the required execution order:

@@ -23,3 +23,6 @@ target*.json
 !target.example.yaml
 !target.mock.example.yaml
 !examples/target*.yaml
+target*.local.yaml
+target*.local.yml
+target*.local.json
