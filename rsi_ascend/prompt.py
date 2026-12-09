@@ -11,7 +11,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .measurement import gain_pct
 from .config import Config
+from .profiler import pd_stage_evidence
 from .state import SessionState
 from .time_budget import Budget
 from .util import fmt_duration, short
@@ -66,7 +68,7 @@ def _metric_line(state: SessionState, cfg: Config) -> str:
     current = state.current_metric
     gain = None
     if baseline and current is not None:
-        gain = (current - baseline) / baseline * 100.0
+        gain = gain_pct(current, baseline, metric=metric)
     return (
         f"- primary metric: {metric}\n"
         f"- stock baseline: {baseline if baseline is None else round(baseline, 2)}\n"
@@ -140,19 +142,37 @@ def build_prompt(state: SessionState, cfg: Config, budget: Budget, inbox: list[d
     parts.append(_section("Budget", budget_view))
     parts.append(_section("Baseline and current best", _metric_line(state, cfg)))
     parts.append(_section("Accepted stack (bottom = latest; STACK = carried, not yet validated)", _stack_view(state)))
+    stages = pd_stage_evidence((state.current_record or {}).get("rounds", []))
+    if stages:
+        parts.append(_section("PD evidence from timed rounds of the validated stack", stages))
     profile = state.profile or {}
     parts.append(
         _section(
             "Kernel heads (share of NPU time)",
             {
-                "heads": [{k: row.get(k) for k in ("name", "pct", "priority", "count")} for row in (profile.get("heads") or [])][:8],
-                "top_kernels": [{k: row.get(k) for k in ("name", "pct")} for row in (profile.get("top_kernels") or [])][:10],
+                "heads": [{k: row.get(k) for k in ("role", "name", "pct", "priority", "count")} for row in (profile.get("heads") or [])][:8],
+                "top_kernels": [{k: row.get(k) for k in ("role", "name", "pct")} for row in (profile.get("top_kernels") or [])][:10],
                 "source": profile.get("source", "no profile yet"),
             }
             if profile
             else "no profile yet",
         )
     )
+    if profile.get("by_role"):
+        role_heads = {
+            role: [{k: row.get(k) for k in ("name", "pct", "count")} for row in data.get("top_kernels", [])[:5]]
+            for role, data in profile["by_role"].items()
+        }
+        parts.append(_section("Top operators within each PD role", role_heads))
+        overlap = {role: data["moe_overlap"][:8] for role, data in profile["by_role"].items() if data.get("moe_overlap")}
+        if overlap:
+            parts.append(_section("Communication and expert GEMM interval unions by trace (microseconds)", overlap))
+        parts.append(_section("Profile interpretation",
+            "Shares are sums of device durations within each role. For decode MoE, compare exposed "
+            "dispatch/combine and collective intervals with expert GEMM on the same rank and step. Time outside expert GEMM can still overlap other work. "
+            "Request expert token counts and batch shapes before choosing a kernel variant. For MTP "
+            "compare verification time per round divided by emitted tokens per round. State which "
+            "required evidence is missing. For TTFT, separate prefill queue, compute and transfer."))
     parts.append(_section("Knowledge base", _kb_section(state)))
     parts.append(_section("Planner notes", state.memory.get("notes") or "(none)"))
     parts.append(_section("Recent attempts", _attempts_table(state)))

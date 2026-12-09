@@ -236,7 +236,7 @@ def stream_chat(
                 delta = choice.get("delta") or {}
                 if not isinstance(delta, dict):
                     continue
-                if _has_generated_text(delta.get("content")) or _has_generated_text(delta.get("reasoning_content")):
+                if any(_has_generated_text(delta.get(field)) for field in ("content", "reasoning", "reasoning_content")):
                     generated = True
             if generated:
                 generated_chunks += 1
@@ -419,6 +419,12 @@ def run_benchmark(args: argparse.Namespace) -> tuple[dict[str, Any], list[Reques
         raise ValueError("output-tokens must be positive")
     if args.max_concurrency <= 0:
         raise ValueError("max-concurrency must be positive")
+    request_rate = getattr(args, "request_rate", float("inf"))
+    if not request_rate > 0:
+        raise ValueError("request-rate must be positive or inf")
+    model = getattr(args, "model", None)
+    if model:
+        selected = [PreparedRequest(req.request_id, model, req.messages) for req in selected]
     if args.timeout <= 0:
         raise ValueError("timeout must be positive")
     api_key = os.environ.get(args.api_key_env) if args.api_key_env else None
@@ -431,8 +437,12 @@ def run_benchmark(args: argparse.Namespace) -> tuple[dict[str, Any], list[Reques
     started = time.monotonic()
     results: list[RequestResult] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.max_concurrency) as executor:
-        futures = [
-            executor.submit(
+        futures = []
+        for index, request in enumerate(selected):
+            delay = started + index / request_rate - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            futures.append(executor.submit(
                 execute_request,
                 index,
                 request,
@@ -440,9 +450,7 @@ def run_benchmark(args: argparse.Namespace) -> tuple[dict[str, Any], list[Reques
                 output_tokens=output_tokens,
                 timeout_s=args.timeout,
                 api_key=api_key,
-            )
-            for index, request in enumerate(selected)
-        ]
+            ))
         for future in concurrent.futures.as_completed(futures):
             results.append(future.result())
     duration = time.monotonic() - started
@@ -454,6 +462,7 @@ def run_benchmark(args: argparse.Namespace) -> tuple[dict[str, Any], list[Reques
         output_tokens=output_tokens,
         max_concurrency=args.max_concurrency,
     )
+    summary["offered_request_rate"] = None if request_rate == float("inf") else request_rate
     return summary, results
 
 
@@ -464,10 +473,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output-tokens", type=int, help="Override max_tokens (default: 700)")
     parser.add_argument("--num-requests", type=int, help="Number of leading prepared requests (default: all)")
     parser.add_argument("--max-concurrency", type=int, default=8)
+    parser.add_argument("--request-rate", type=float, default=float("inf"), help="Offered requests per second at fixed intervals")
+    parser.add_argument("--model", help="Override the served model name from the prepared requests")
     parser.add_argument("--output", "--output-json", dest="output", type=Path, default=Path("business_mm_summary.json"))
     parser.add_argument("--details", "--details-json", dest="details", type=Path, default=Path("business_mm_details.json"))
     parser.add_argument("--timeout", type=float, default=600, help="Per-socket-operation timeout in seconds")
     parser.add_argument("--api-key-env", help="Optional environment variable containing an API key")
+    parser.add_argument("--pd-role-url", nargs=2, action="append", metavar=("ROLE", "URL"))
     parser.add_argument("--pd-stage-profile", type=Path, help="Record Prefill and Decode counters around the timed benchmark")
     return parser.parse_args(argv)
 
@@ -483,10 +495,18 @@ def main(argv: list[str] | None = None) -> int:
     if stage_path:
         from profile_qwen38_a3_pd import PORTS, read_metrics, summarize
 
+        endpoints = PORTS
+        if args.pd_role_url:
+            endpoints = {}
+            for name, url in args.pd_role_url:
+                if not name.replace("-", "").isalnum() or name in endpoints:
+                    raise ValueError("invalid or duplicate PD role name")
+                parts = urllib.parse.urlsplit(url)
+                endpoints[name] = urllib.parse.urlunsplit((parts.scheme, parts.netloc, "/metrics", "", ""))
         raw = stage_path.with_suffix("")
         try:
             raw.mkdir(parents=True, exist_ok=True)
-            before = {role: read_metrics(port, raw / f"{role}-before.prom") for role, port in PORTS.items()}
+            before = {role: read_metrics(port, raw / f"{role}-before.prom") for role, port in endpoints.items()}
         except (OSError, ValueError) as exc:
             stage_metrics["error"] = f"could not read initial PD metrics: {exc}"
     try:
@@ -499,8 +519,8 @@ def main(argv: list[str] | None = None) -> int:
     if stage_path:
         try:
             if before:
-                after = {role: read_metrics(port, raw / f"{role}-after.prom") for role, port in PORTS.items()}
-                stage_metrics["roles"] = {role: summarize(before[role], after[role]) for role in PORTS}
+                after = {role: read_metrics(port, raw / f"{role}-after.prom") for role, port in endpoints.items()}
+                stage_metrics["roles"] = {role: summarize(before[role], after[role]) for role in endpoints}
             _write_json(stage_path, stage_metrics)
         except (OSError, ValueError) as exc:
             print(f"PD metrics unavailable: {exc}", file=sys.stderr)

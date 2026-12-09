@@ -42,7 +42,7 @@ def test_business_mm_runner_uses_prepared_requests_and_parses_metrics(output_len
         "model": {"path": "m"},
         "executor": {"kind": "ssh"},
         "server": {"port": 25570},
-        "workload": {"input_len": 12000, "output_len": 700, "num_prompts": 2, "max_concurrency": 16},
+        "workload": {"input_len": 12000, "output_len": 700, "num_prompts": 2, "max_concurrency": 16, "request_rate": 2.15},
         "bench": {"kind": "business-mm", "business_mm_requests": "/data/business/requests.json", "business_mm_stage_metrics": True},
     })
     executor = FakeExecutor(document)
@@ -56,6 +56,7 @@ def test_business_mm_runner_uses_prepared_requests_and_parses_metrics(output_len
     command = executor.commands[0]
     assert command[command.index("--output-tokens") + 1] == "700"
     assert command[command.index("--max-concurrency") + 1] == "16"
+    assert command[command.index("--request-rate") + 1] == "2.15"
     assert command[command.index("--url") + 1] == "http://127.0.0.1:25570"
     assert command[command.index("--output") + 1] == "/data/out/baseline-r1.json"
     assert command[command.index("--details") + 1] == "/data/out/baseline-r1-details.json"

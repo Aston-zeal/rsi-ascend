@@ -61,8 +61,9 @@ DEFAULTS: dict[str, Any] = {
         "min_qps_per_card": None,
     },
     "objective": {
-        "primary_metric": "output_tps",  # output_tps | request_tps | request_goodput | qps_per_card
+        "primary_metric": "output_tps",  # output_tps | request_tps | request_goodput | qps_per_card | tpot_avg_ms
         "incremental_improvement": False,
+        "min_round_qps_per_card": None,
         "accuracy": {
             "enabled": True,
             "kind": None,  # command | command-suite | mock
@@ -287,8 +288,21 @@ class Config:
             except ConfigError as exc:
                 problems.append(str(exc))
         metric = self.get("objective.primary_metric")
-        if metric not in ("output_tps", "request_tps", "request_goodput", "qps_per_card"):
-            problems.append(f"objective.primary_metric `{metric}` is not one of output_tps, request_tps, request_goodput, qps_per_card")
+        if metric not in ("output_tps", "request_tps", "request_goodput", "qps_per_card", "tpot_avg_ms"):
+            problems.append(f"objective.primary_metric `{metric}` is not one of output_tps, request_tps, request_goodput, qps_per_card, tpot_avg_ms")
+        commands = self.get("evidence.identity_commands", {})
+        if not isinstance(commands, dict) or not all(isinstance(v, str) and v.strip() for v in commands.values()):
+            problems.append("evidence.identity_commands must map component names to digest commands")
+        if self.get("profile.decode_replay_decision") and (
+            self.get("objective.primary_metric") != "tpot_avg_ms" or not self.get("objective.incremental_improvement")
+        ):
+            problems.append("decode replay routing requires incremental tuning with primary metric tpot_avg_ms")
+        floor = self.get("objective.min_round_qps_per_card")
+        if floor is not None:
+            if type(floor) not in (int, float) or not 0 < floor < float("inf"):
+                problems.append("objective.min_round_qps_per_card must be a positive finite number")
+            if not self.get("objective.incremental_improvement") or not self.get("server.total_cards"):
+                problems.append("min_round_qps_per_card requires incremental_improvement and server.total_cards")
         if int(self.get("measurement.repeats", 0)) < 1:
             problems.append("measurement.repeats must be at least 1")
         if int(self.get("session.budget_minutes", 0)) <= 0:

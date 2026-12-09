@@ -300,8 +300,15 @@ class BusinessMmBenchRunner(BenchRunner):
         concurrency = self.cfg.get("workload.max_concurrency")
         if concurrency is not None:
             command += ["--max-concurrency", str(concurrency)]
-        if self.cfg.get("bench.business_mm_stage_metrics", False):
+        rate = self.cfg.get("workload.request_rate", "inf")
+        if str(rate).lower() != "inf":
+            command += ["--request-rate", str(rate)]
+        if self.cfg.get("bench.business_mm_stage_metrics") or self.cfg.get("profile.decode_replay_decision"):
             command += ["--pd-stage-profile", self._result_path(out_dir, f"{label}-pd-stages.json")]
+            for endpoint in self.cfg.get("server.readiness") or []:
+                name = endpoint["name"]
+                if name.startswith(("prefill", "decode")):
+                    command += ["--pd-role-url", name, endpoint["url"]]
         return command
 
     def run_round(self, label: str, *, stack_fingerprint: str, out_dir: str) -> BenchMetrics:
@@ -322,7 +329,16 @@ class BusinessMmBenchRunner(BenchRunner):
             expected = int(self.cfg.get(f"workload.{setting}", default))
             if not isinstance(lengths, list) or len(lengths) != completed or any(length != expected for length in lengths):
                 raise BenchError(f"business multimodal benchmark expected {expected} tokens per request in {field}; see {path}")
-        return parse_vllm_bench_serve(text)
+        metrics = parse_vllm_bench_serve(text)
+        if self.cfg.get("bench.business_mm_stage_metrics") or self.cfg.get("profile.decode_replay_decision"):
+            stage_path = self._result_path(out_dir, f"{label}-pd-stages.json")
+            try:
+                stage = json.loads(self.executor.read_text(stage_path))
+                if isinstance(stage, dict) and isinstance(stage.get("roles"), dict):
+                    metrics = replace(metrics, pd_stages=stage["roles"])
+            except (OSError, ExecError, ValueError):
+                pass  # Device counters are optional. Timed business metrics remain valid.
+        return metrics
 
 
 class AisBenchRunner(BenchRunner):

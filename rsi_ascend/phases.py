@@ -55,7 +55,10 @@ def kernel_available(state: SessionState, cfg: Config, budget: Budget) -> tuple[
     heads = profile.get("heads") or []
     if not lever_enabled(cfg, "kernel"):
         return False, "kernel lever disabled"
-    if not heads:
+    if cfg.get("profile.decode_replay_decision"):
+        if state.memory.get("decode_route", {}).get("done"):
+            return False, "archived decode route finished"
+    elif not heads:
         return False, "no kernel head worth a delegation (none reaches the head threshold)"
     if budget.remaining_session_s() - budget.close_reserve_s() < 2 * budget._measurement_cost_s():
         return False, "not enough session time for a kernel delegation"

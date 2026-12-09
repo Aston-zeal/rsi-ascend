@@ -65,6 +65,7 @@ class KernelTask:
     soc: str | None
     target_path: str | None = None
     commands: dict[str, Any] = field(default_factory=dict)
+    serving_evidence: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -218,6 +219,7 @@ class AgentKernelBridge(KernelBridge):
             f"Optimize this operator of vLLM-Ascend: {task.kernel}\n"
             f"Backend requested: {task.backend or 'auto'}\n"
             f"Evidence from the serving profile: {task.evidence or 'not given'}\n"
+            f"Coordinator PD measurements: {json.dumps(task.serving_evidence)}\n"
             f"Notes: {task.note or 'none'}\n"
             f"Target SoC: {task.soc or 'detect with npu-smi info'}\n"
             f"Profile heads (name, share of NPU time, count):\n{heads}\n"
@@ -238,6 +240,39 @@ class AgentKernelBridge(KernelBridge):
             files=result.files,
             report=result.done or {},
         )
+
+
+def write_cannbot_workflow(task: KernelTask, workspace: Path, *, code_dir: str, execution_dir: str) -> tuple[Path, Path]:
+    """Serialize the same request for deferred handoff or immediate execution."""
+    request = {
+        "code_dir": str(code_dir),
+        "target_socs": [task.soc] if task.soc else [],
+        "operator": task.kernel,
+        "evidence": task.evidence,
+        "serving_evidence": task.serving_evidence,
+        "notes": task.note,
+        "commands": task.commands,
+    }
+    request_path = workspace / "optimization-request.json"
+    write_json_atomic(request_path, request)
+    workflow = {
+        "workflow": f"rsi-kernel-{task.kernel}",
+        "nodes": [
+            {
+                "id": "ops-perf-optimize",
+                "title": f"Optimize {task.kernel}",
+                "goal": [f"Run the ops-perf-optimize workflow for {task.kernel} using {execution_dir}/optimization-request.json"],
+                "acceptance": ["Performance report and verification report exist"],
+                "executor": "opencode",
+                "verifier": "opencode",
+                "max_retries": 0,
+                "on_exhaust": "exit",
+            }
+        ],
+    }
+    workflow_path = workspace / "workflow.yaml"
+    write_text_atomic(workflow_path, json.dumps(workflow, indent=2))
+    return request_path, workflow_path
 
 
 class CannbotOrchestratorBridge(KernelBridge):
@@ -263,33 +298,7 @@ class CannbotOrchestratorBridge(KernelBridge):
         if not orchestrator.is_file():
             return KernelResult(ok=False, backend=self.name, error=f"cannbot orchestrator not found under {root}")
         workspace.mkdir(parents=True, exist_ok=True)
-        request = {
-            "code_dir": str(worktree),
-            "target_socs": [task.soc] if task.soc else [],
-            "operator": task.kernel,
-            "evidence": task.evidence,
-            "notes": task.note,
-            "commands": task.commands,
-        }
-        request_path = workspace / "optimization-request.json"
-        write_json_atomic(request_path, request)
-        workflow = {
-            "workflow": f"rsi-kernel-{task.kernel}",
-            "nodes": [
-                {
-                    "id": "ops-perf-optimize",
-                    "title": f"Optimize {task.kernel}",
-                    "goal": [f"Run the ops-perf-optimize workflow for {task.kernel} using {request_path}"],
-                    "acceptance": ["Performance report and verification report exist"],
-                    "executor": "opencode",
-                    "verifier": "opencode",
-                    "max_retries": 0,
-                    "on_exhaust": "exit",
-                }
-            ],
-        }
-        workflow_path = workspace / "workflow.yaml"
-        write_text_atomic(workflow_path, json.dumps(workflow, indent=2))
+        request_path, workflow_path = write_cannbot_workflow(task, workspace, code_dir=str(worktree), execution_dir=str(workspace))
         run_dir = workspace / "run"
         run_dir.mkdir(parents=True, exist_ok=True)
         provider = str(self.cfg.get("cannbot.provider", "opencode"))

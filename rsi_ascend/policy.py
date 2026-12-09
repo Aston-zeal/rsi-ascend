@@ -33,6 +33,7 @@ QUANT_ARG_KEYS = frozenset({"dtype", "quantization", "kv-cache-dtype", "quantiza
 SPEC_ARG_KEYS = frozenset(
     {
         "speculative-config",
+        "rsi_pd_decode_mtp_tokens",
         "speculative-model",
         "num-speculative-tokens",
         "speculative-num-steps",
@@ -104,7 +105,14 @@ class PolicyEngine:
         if intent.type not in INTENT_TYPES:
             return None, PolicyDenied("unknown_intent_type", f"`{intent.type}` is not a known intent type", f"Use one of: {', '.join(INTENT_TYPES)}.")
         allowed = PHASE_ALLOWLIST.get(state.phase, frozenset())
-        if intent.type not in allowed:
+        # This single config mutation belongs to the coordinator-owned Decode route.
+        route = state.memory.get("decode_route", {})
+        planned = route.get("mtp_control") or {}
+        depth_only = (state.phase == "KERNEL" and route.get("next") == "mtp"
+                      and route.get("in_flight") == state.next_attempt_id() and "trial_depth" in planned
+                      and intent.type == "explore_config" and set(intent.payload) == {"name", "set_env"}
+                      and intent.payload["set_env"] == {"RSI_PD_DECODE_MTP_TOKENS": str(planned["trial_depth"])})
+        if intent.type not in allowed and not depth_only:
             return None, PolicyDenied(
                 "phase_incompatible",
                 f"`{intent.type}` cannot run in phase {state.phase}",

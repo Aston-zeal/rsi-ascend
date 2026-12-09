@@ -40,6 +40,7 @@ class MeasurementRecord:
     unix: float | None = None
     error: str | None = None
     logs: dict[str, Any] | None = None  # local log-evidence index from LogCollector
+    runtime_digests: dict[str, str] = field(default_factory=dict, kw_only=True)
     accuracy_details: dict[str, float] | None = None
 
     def primary(self, metric: str) -> float | None:
@@ -77,6 +78,7 @@ class AttemptRecord:
     rule: str | None = None
     fingerprint: str | None = None
     candidate: MeasurementRecord | None = None
+    performance_rejected: bool = field(default=False, kw_only=True)
     unix: float | None = None
 
 

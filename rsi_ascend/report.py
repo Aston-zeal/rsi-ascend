@@ -5,9 +5,18 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from .measurement import gain_pct
 from .config import Config
 from .state import KEEP, STACK, SessionState
 from .util import fmt_duration, write_json_atomic, write_text_atomic
+
+
+def measurement_card_hours(cfg: Config, state: SessionState, counter: str) -> float | None:
+    seconds = state.counters.get(counter)
+    cards = cfg.get("server.total_cards")
+    if seconds is None or not cards or cfg.get("server.kind") == "mock":
+        return None
+    return round(seconds * cards / 3600, 6)
 
 
 def build_summary(cfg: Config, state: SessionState, *, stop_reason: str | None) -> dict[str, Any]:
@@ -17,10 +26,9 @@ def build_summary(cfg: Config, state: SessionState, *, stop_reason: str | None) 
     current = state.current_metric
     total_gain = None
     if baseline and current is not None:
-        total_gain = (current - baseline) / baseline * 100.0
-    last_step = state.stack[-1] if state.stack else None
+        total_gain = gain_pct(current, baseline, metric=metric)
     final_record = state.current_record or {}
-    accuracy_measured = bool(last_step and last_step.measurement is not None and last_step.measurement.accuracy is not None)
+    accuracy_measured = final_record.get("accuracy") is not None or bool(final_record.get("accuracy_details"))
     return {
         "session_id": state.session_id,
         "model": cfg.get("model.path"),
@@ -31,6 +39,13 @@ def build_summary(cfg: Config, state: SessionState, *, stop_reason: str | None) 
         "baseline": baseline,
         "final": current,
         "total_gain_pct": None if total_gain is None else round(total_gain, 3),
+        "baseline_runtime_digests": baseline_record.runtime_digests if baseline_record else {},
+        "final_runtime_digests": final_record.get("runtime_digests", {}),
+        "decode_route": state.memory.get("decode_route"),
+        "target_contract": state.memory.get("target_contract"),
+        "measurement_runs": state.counters.get("measurement_runs"),
+        "measurement_card_hours": measurement_card_hours(cfg, state, "measurement_seconds"),
+        "first_gain_measurement_card_hours": measurement_card_hours(cfg, state, "first_gain_measurement_seconds"),
         "baseline_accuracy": state.baseline_accuracy,
         "final_accuracy": state.current_accuracy,
         "final_accuracy_measured": accuracy_measured,

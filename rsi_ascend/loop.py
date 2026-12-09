@@ -33,11 +33,13 @@ from .phases import (
     should_open_new_cycle,
 )
 from .policy import PolicyEngine
+from .mtp_trial import DEPTH_ENV, choose_depth, verification
+from .profiler import pd_stage_evidence
 from .prompt import build_prompt, load_prompt, system_prompt
 from .stack import stack_config_at
 from .state import KEEP, REVERT, STACK, AttemptRecord, EventLog, MeasurementRecord, SessionState, StackStep, load_state
 from .time_budget import Budget
-from .util import fingerprint, short, utcnow
+from .util import fingerprint, sha256_hex, short, utcnow
 from .worktree import (
     WorktreeError,
     apply_patch as apply_worktree_patch,
@@ -89,6 +91,38 @@ class Coordinator:
                 created_unix=utcnow(),
                 budget_minutes=int(cfg.get("session.budget_minutes", 60)),
             )
+        # Store declared inputs independently of runtime digests observed during measurement.
+        contract = {
+            key: fingerprint(cfg.get(key))
+            for key in ("model", "hardware", "base", "workload", "bench", "slo", "objective",
+                        "server.command", "server.total_cards", "container.create_command", "framework.version",
+                        "evidence.identity_commands")
+        }
+        self.decode_decision = None
+        decision_path = cfg.get("profile.decode_replay_decision")
+        if decision_path:
+            import json
+            path = Path(decision_path)
+            if not path.is_absolute() and cfg.source:
+                path = cfg.source.parent / path
+            try:
+                self.decode_decision = json.loads(path.read_text(encoding="utf-8"))
+            except (ValueError, OSError) as exc:
+                raise CoordinatorError(f"unable to read decode replay decision at {path}: {exc}") from exc
+            if not isinstance(self.decode_decision, dict) or not isinstance(self.decode_decision.get("business"), dict):
+                raise CoordinatorError("decode replay decision is missing its measured business reference")
+            required = {"model", "fixture_sha256", "kernel_sha256", "physical_cards"}
+            if not required.issubset(self.decode_decision["business"]) or "median_of_ranks" not in self.decode_decision:
+                raise CoordinatorError("decode replay decision lacks the measured control identity or rank timings")
+            if self.decode_decision.get("priority") not in ("expert_gemm", "communication_overlap", "mtp"):
+                raise CoordinatorError("automatic decode kernel routing requires an expert, communication or MTP decision")
+            contract["decode_decision"] = fingerprint(self.decode_decision)
+        previous = self.state.memory.get("target_contract")
+        if previous and contract != previous:
+            changed = ", ".join(sorted(key for key in contract.keys() | previous.keys() if contract.get(key) != previous.get(key)))
+            raise CoordinatorError(f"measurement target changed ({changed}); use a new session work_dir")
+        if previous or not self.state_path.exists():
+            self.state.memory["target_contract"] = contract
         self.budget = Budget(cfg, self.state)
         self.policy = PolicyEngine(cfg)
         self._backend = backend
@@ -319,6 +353,8 @@ class Coordinator:
         problems = self.check()
         if problems:
             raise CoordinatorError("session cannot start:\n  - " + "\n  - ".join(problems))
+        if self.decode_decision and self.state.phase == "KERNEL" and self.state.stop_reason == "interrupted by user":
+            self.state.stop_reason = None
         self.log.append("session_start", session_id=self.state.session_id, phase=self.state.phase, cycle=self.state.cycle)
         try:
             while True:
@@ -374,8 +410,8 @@ class Coordinator:
             from .recipe_kb import RecipeIdentity
 
             hit = kb.lookup(RecipeIdentity(**state.identity), min_confidence=float(cfg.get("kb.min_confidence", 0.85)))
-            # A recipe without a proven configuration (for example this session's own fresh row) is no warm start.
-            if hit is not None and hit.recipe.best_config and hit.recipe.best_metric is not None:
+            # Lessons survive failed sessions. Warm replay separately requires a measured config.
+            if hit is not None:
                 lessons = []
                 for kind, items in (
                     ("worked", hit.recipe.what_worked),
@@ -411,7 +447,7 @@ class Coordinator:
             state.stop_reason = f"accuracy suite requires a valid stock baseline: {baseline.error if baseline and baseline.error else 'missing stock measurements'}"
         if baseline_ok and not state.counter("warm_replay_done"):
             self._warm_replay()
-        if baseline_ok and self.profiler is not None and state.profile is None:
+        if baseline_ok and self.decode_decision is None and self.profiler is not None and state.profile is None:
             self._profile()
         if state.stop_reason:
             self._enter("CLOSE", f"stop requested: {state.stop_reason}")
@@ -430,7 +466,7 @@ class Coordinator:
         try:
             from .recipe_kb import RecipeKB
 
-            return RecipeKB(path)
+            return RecipeKB(path, metric=self._metric())
         except Exception as exc:  # noqa: BLE001 - a broken knowledge base must not stop a session
             self.log.append("kb_unavailable", error=str(exc))
             return None
@@ -447,7 +483,9 @@ class Coordinator:
             state.baseline = asdict(record)
         if record.error or value is None or value <= 0:
             state.bump("baseline_failures")
-            self.last_launch_failure = ""
+            if self.last_launch_failure:
+                state.post("launch_failed", attempt="baseline", log_tail=self.last_launch_failure[-3000:])
+                self.last_launch_failure = ""
             state.post("measurement", name="baseline", status="ERROR", reason=record.error or "no primary metric", metrics={})
             return
         state.current_metric = value
@@ -461,6 +499,9 @@ class Coordinator:
         state.post("measurement", name="baseline", status="INFO", reason="stock baseline measured", metrics={k: round(v, 3) for k, v in record.median.items() if isinstance(v, (int, float))})
 
     def _update_round_cost(self, record: Any) -> None:
+        costs = self.state.counters
+        costs["measurement_runs"] = costs.get("measurement_runs", 0) + 1
+        costs["measurement_seconds"] = costs.get("measurement_seconds", 0.0) + record.duration_s
         durations = [r.get("duration_s") for r in record.rounds if isinstance(r.get("duration_s"), (int, float))]
         if durations:
             self.state.counters["measured_round_s"] = max(durations)
@@ -496,6 +537,7 @@ class Coordinator:
         if self.profiler is None:
             return
         stack = stack_config_at(state, self.cfg)
+        measured_stack_fp = fingerprint(stack)
         pd_profile = self.cfg.get("profile.kind") == "pd-torch-npu"
         label = f"profile-pd-{time.time_ns()}" if pd_profile else "profile"
         local_dir = self._out_dir(label)
@@ -532,6 +574,7 @@ class Coordinator:
             except RuntimeError as exc:
                 self.state.post("profile_failed", error=str(exc)[-1500:])
                 return
+        summary["stack_fingerprint"] = measured_stack_fp
         state.profile = summary
         heads = [{k: row[k] for k in ("name", "pct", "priority", "role") if k in row} for row in (summary.get("heads") or [])]
         self.log.append("profile_captured", source=summary.get("source"), heads=len(heads))
@@ -649,7 +692,7 @@ class Coordinator:
         state = self.state
         record = self.measurer.measure(stack_config_at(state, self.cfg), "rebaseline", needs_accuracy=False, out_dir=self._out_dir(f"rebaseline-{len(state.attempts) + 1}"))
         self._update_round_cost(record)
-        drift = gain_pct(record.primary(self._metric()), state.current_metric)
+        drift = gain_pct(record.primary(self._metric()), state.current_metric, metric=self._metric())
         drift_guard = float(self.cfg.get("measurement.drift_guard_pct", 25.0))
         note = "current stack re-measured"
         if drift is not None and abs(drift) > drift_guard:
@@ -676,9 +719,24 @@ class Coordinator:
         )
         record = self.measurer.measure(candidate, f"{attempt_id}-{name}", needs_accuracy=needs_accuracy, out_dir=self._out_dir(f"{attempt_id}-{name}"))
         self._update_round_cost(record)
+        route = state.memory.get("decode_route", {})
+        mtp = route.get("next") == "mtp" and route.get("in_flight") == attempt_id
+        if mtp:
+            observed = verification(record.rounds, route["mtp_control"]["trial_depth"])
+            route["mtp_candidate"] = observed
+            route["mtp_comparison"] = {
+                "control_tpot_ms": state.current_metric, "candidate_tpot_ms": record.primary(self._metric()),
+                "candidate_ttft_p50_ms": record.median.get("ttft_p50_ms"),
+                "candidate_completed_qps_per_card": [r.get("qps_per_card") for r in record.rounds],
+                "control_accuracy": state.current_accuracy_details, "candidate_accuracy": record.accuracy_details,
+            }
+            if not record.error and (observed is None or observed["roles"] != route["mtp_control"]["roles"]):
+                record.error = "candidate counters do not verify the requested Decode depth"
+            if not record.error and record.runtime_digests != (state.current_record or {}).get("runtime_digests"):
+                record.error = "runtime identity changed during the depth-only comparison"
         change = {k: v for k, v in payload.items() if not k.startswith("_")}
         status = self._judge(
-            intent, name=name, lever=lever, change=change, candidate=candidate, record=record, accuracy_required=needs_accuracy
+            intent, name=name, lever=lever, change=change, candidate=candidate, record=record, accuracy_required=needs_accuracy, primary_only=mtp
         )
         return status
 
@@ -694,12 +752,14 @@ class Coordinator:
         record: Any = None,
         needs_accuracy: bool = False,
         accuracy_required: bool = False,
+        primary_only: bool = False,
     ) -> str:
         """Measure (unless a record is given) and judge a candidate; update the stack on KEEP."""
         state = self.state
         if record is None:
             record = self.measurer.measure(candidate, name, needs_accuracy=needs_accuracy, out_dir=self._out_dir(name))
             self._update_round_cost(record)
+        decision = None
         fp = fingerprint(candidate)
         value = record.primary(self._metric())
         if record.error:
@@ -724,6 +784,7 @@ class Coordinator:
                 reference_accuracy=state.baseline_accuracy,
                 cycle=state.cycle,
                 accuracy_required=accuracy_required,
+                primary_only=primary_only,
                 reference_accuracy_details=state.baseline_accuracy_details,
             )
             if decision.confirm_needed:
@@ -733,9 +794,10 @@ class Coordinator:
                 from .measurement import confirmation_agrees
 
                 if not confirmation_agrees(record, second, state.current_metric, threshold, metric=self._metric()):
-                    second_gain = gain_pct(second.primary(self._metric()), state.current_metric)
+                    second_gain = gain_pct(second.primary(self._metric()), state.current_metric, metric=self._metric())
                     can_carry = (
-                        not second.error and second.slo_ok is not False and second_gain is not None
+                        not second.error and second.runtime_digests == record.runtime_digests
+                        and second.slo_ok is not False and second_gain is not None
                         and second_gain > -float(self.cfg.get("measurement.noise_pct", 3.0))
                     )
                     decision = Decision(
@@ -774,8 +836,11 @@ class Coordinator:
                 else:
                     reason += f"; not carried: {len(carried)} unverified steps are already on the stack"
         kept = status == KEEP
+        if kept and state.phase != "ENABLEMENT" and gain is not None and gain > 0:
+            state.counters.setdefault("first_gain_measurement_seconds", state.counters.get("measurement_seconds", 0.0))
         self._bump_since_keep(lever, kept)
         attempt = self._record(intent, status=status, reason=reason, name=name, lever=lever, gain_pct=gain, fp=fp, candidate=record)
+        attempt.performance_rejected = bool(decision and decision.performance_rejected)
         self._observe(attempt, record)
         self.log.append("judged", attempt=attempt.id, name=name, lever=lever, status=status, gain_pct=None if gain is None else round(gain, 3))
         return status
@@ -850,6 +915,8 @@ class Coordinator:
         change: dict[str, Any] = {
             "worktree": str(worktree),
             "attempt": attempt_id,
+            "parent_stack_fingerprint": fingerprint(candidate),
+            "patch_digest": sha256_hex(diff),
             "files": sorted(set(intent.payload.get("files_hint") or []) | set(_diff_paths(diff))),
         }
         operator_run: Any = None
@@ -947,6 +1014,16 @@ class Coordinator:
             evidence=payload.get("evidence"),
             note=payload.get("note"),
             heads=list((state.profile or {}).get("heads") or []),
+            serving_evidence={
+                **({"archived_decode_decision": self.decode_decision} if self.decode_decision else {}),
+                "profile_stack": (state.profile or {}).get("stack_fingerprint"),
+                "measured_stack": (state.current_record or {}).get("stack_fingerprint"),
+                "stages": pd_stage_evidence((state.current_record or {}).get("rounds", [])),
+                "moe_overlap_by_role": {
+                    role: data["moe_overlap"][:8] for role, data in (state.profile or {}).get("by_role", {}).items()
+                    if data.get("moe_overlap")
+                },
+            },
             soc=(state.host or {}).get("soc") or self.cfg.get("cannbot.target_soc"),
             target_path=payload.get("target_path") or self.cfg.get("kernel.target_path"),
             commands={
@@ -967,6 +1044,9 @@ class Coordinator:
             return "ERROR"
         workspace = self.work_dir / "kernel" / attempt_id
         workspace.mkdir(parents=True, exist_ok=True)
+        if self.decode_decision and state.memory.get("decode_route", {}).get("in_flight") == attempt_id:
+            from .util import write_json_atomic
+            write_json_atomic(workspace / "decode-experiment.json", asdict(task))
         linked = self.kernel_bridge.prepare(worktree)
         timeout_s = self.kernel_bridge.task_timeout_s(task, float(self.cfg.get("agent.turn_timeout_s", 900)) * 2)
         result = self.kernel_bridge.run(task, workspace=workspace, worktree=worktree, timeout_s=timeout_s)
@@ -1004,7 +1084,9 @@ class Coordinator:
             return
         following = after_framework(state, self.cfg, self.budget)
         if following == "KERNEL":
-            if state.profile is None and self.profiler is not None:
+            captured = (state.profile or {}).get("stack_fingerprint")
+            if self.decode_decision is None and self.profiler is not None and captured != fingerprint(stack_config_at(state, self.cfg)):
+                state.profile = None
                 self._profile()
                 if not (state.profile or {}).get("heads"):
                     following = after_kernel(state, self.cfg, self.budget)
@@ -1015,9 +1097,75 @@ class Coordinator:
             state.counters["empty_turns"] = 0
         self._enter(following, reason)
 
+    def _run_decode_route(self) -> str:
+        from .decode_replay import decode_experiment_note
+
+        state = self.state
+        decision = self.decode_decision
+        business = decision["business"]
+        route = state.memory.setdefault("decode_route", {"next": decision["priority"], "history": []})
+        while not route.get("done"):
+            direction = route["next"]
+            attempt_id = route.get("in_flight")
+            if attempt_id:
+                # State can contain a completed judgment if interrupted just before routing it.
+                attempt = next((a for a in state.attempts if a.id == attempt_id), None)
+                if attempt is None:
+                    raise CoordinatorError(f"decode attempt {attempt_id} was interrupted before its verdict; inspect the saved worktree and logs before retrying")
+            else:
+                self.budget.tick()
+                if state.stop_reason or self.budget.remaining_phase_s() <= 0:
+                    return "decode experiment budget exhausted"
+                record = state.current_record or {}
+                identity = record.get("runtime_digests") or {}
+                if (not business.get("fixture_sha256") or not business.get("kernel_sha256")
+                        or Path(str(self.cfg.get("model.path"))).name != business["model"]
+                        or identity.get("workload") != business["fixture_sha256"]
+                        or identity.get("operator") != business["kernel_sha256"]
+                        or self.cfg.get("server.total_cards") != business["physical_cards"]
+                        or record.get("stack_fingerprint") != fingerprint(stack_config_at(state, self.cfg))):
+                    route.update(done=True, reason="archived control does not match measured workload, operator, card count or active stack")
+                    self._save()
+                    return route["reason"]
+                if direction == "mtp":
+                    control, reason = choose_depth(decision, record, stack_config_at(state, self.cfg), self.cfg)
+                    if control is None:
+                        route.update(done=True, reason=reason)
+                        route.pop("next")
+                        self.log.append("mtp_trial_skipped", reason=reason)
+                        self._save()
+                        return reason
+                    route["mtp_control"] = control
+                    trial_depth = control["trial_depth"]
+                    intent = Intent("explore_config", {"name": f"decode-mtp-depth-{trial_depth}",
+                                                       "set_env": {DEPTH_ENV: str(trial_depth)}})
+                else:
+                    kernel = "CloudMoeFusion" if direction == "expert_gemm" else "DecodeTPCollectiveOverlap"
+                    intent = Intent("delegate_kernel", {"kernel": kernel, "note": decode_experiment_note(direction),
+                                   "evidence": f"Archive {fingerprint(decision)}; direction {direction}; target-step medians {decision['median_of_ranks']}"})
+                route["in_flight"] = state.next_attempt_id()
+                self._save()
+                self._dispatch(intent)
+                attempt = state.attempts[-1]
+                if attempt.id != route["in_flight"]:
+                    raise CoordinatorError("decode route could not reconcile its attempt id")
+            route["history"].append({"direction": direction, "attempt": attempt.id,
+                                     "verdict": attempt.status, "reason": attempt.reason})
+            route.pop("in_flight")
+            if direction != "mtp" and attempt.status == REVERT and attempt.performance_rejected:
+                tried = {item["direction"] for item in route["history"]}
+                route["next"] = next((name for name in ("expert_gemm", "communication_overlap") if name not in tried), "mtp")
+            else:
+                route.update(done=True, reason=f"{direction}: {attempt.status}")
+            if route.get("done"):
+                route.pop("next", None)
+            self.log.append("decode_route_judged", **route["history"][-1])
+            self._save()
+        return route["reason"]
+
     def _kernel(self) -> None:
         state = self.state
-        reason = self._pump()
+        reason = self._run_decode_route() if self.decode_decision else self._pump()
         if state.stop_reason:
             self._enter("CLOSE", f"stop requested: {state.stop_reason}")
             return
@@ -1037,6 +1185,7 @@ class Coordinator:
                 bench = make_bench_runner(point_cfg, self.executor)
             measurer = Measurer(self.cfg, self.executor, bench=bench, accuracy=self.accuracy, launcher=self.launcher, log=self._on_log)
             record = measurer.measure(stack_config_at(state, self.cfg), f"sweep-{len(results) + 1}", needs_accuracy=False, out_dir=self._out_dir(f"sweep-{len(results) + 1}"))
+            self._update_round_cost(record)
             results.append({"point": point, "median": record.median, "slo_ok": record.slo_ok, "error": record.error})
         state.memory["sweep"] = results
         state.post("sweep_done", results=results)
@@ -1050,7 +1199,7 @@ class Coordinator:
         if carried:
             record = self.measurer.measure(stack_config_at(state, self.cfg), "stack-validation", needs_accuracy=True, out_dir=self._out_dir(f"stack-validation-c{state.cycle}"))
             self._update_round_cost(record)
-            gain = gain_pct(record.primary(self._metric()), state.current_metric)
+            gain = gain_pct(record.primary(self._metric()), state.current_metric, metric=self._metric())
             threshold = keep_threshold_pct(self.cfg, state.cycle)
             tolerance = float(self.cfg.get("objective.accuracy.tolerance", 0.05))
             accuracy_problem = accuracy_suite_problem(
@@ -1065,6 +1214,9 @@ class Coordinator:
                 and state.baseline_accuracy - record.accuracy > tolerance
             )
             stack_ok = not record.error and gain is not None and gain >= threshold and record.slo_ok is not False and accuracy_ok
+            if state.current_record and (state.current_record.get("runtime_digests") or {}).get("workload") != record.runtime_digests.get("workload"):
+                accuracy_problem = "runtime workload digest differs from the measured reference"
+                stack_ok = False
             if incremental:
                 decision = decide(
                     self.cfg, record, reference_metric=state.current_metric,
@@ -1086,6 +1238,8 @@ class Coordinator:
                     state.current_accuracy = record.accuracy
                 if record.accuracy_details is not None:
                     state.current_accuracy_details = record.accuracy_details
+                if gain > 0:
+                    state.counters.setdefault("first_gain_measurement_seconds", state.counters.get("measurement_seconds", 0.0))
                 state.post("stack_validated", steps=len(carried), gain_pct=round(gain, 3))
                 self.log.append("stack_validated", steps=len(carried), gain_pct=round(gain, 3))
             else:
@@ -1097,7 +1251,7 @@ class Coordinator:
                 state.post("stack_reverted", steps=len(carried), reason=why)
                 self.log.append("stack_reverted", steps=len(carried), reason=why)
         start = state.counters.get("cycle_start_metric")
-        cycle_gain = gain_pct(state.current_metric, start if isinstance(start, (int, float)) else None)
+        cycle_gain = gain_pct(state.current_metric, start if isinstance(start, (int, float)) else None, metric=self._metric())
         threshold = keep_threshold_pct(self.cfg, state.cycle)
         if not validated_gain and (cycle_gain is None or cycle_gain <= threshold):
             state.bump("no_gain_cycles")

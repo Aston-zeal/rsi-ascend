@@ -32,14 +32,16 @@ COUNTERS = (
     "mm_cache_queries_total",
     "mm_cache_hits_total",
     "spec_decode_num_drafts_total",
+    "spec_decode_num_draft_tokens_total",
     "spec_decode_num_accepted_tokens_total",
     "mooncake_num_failed_transfers_total",
 )
 SAMPLE = re.compile(r"^vllm:([\w:]+)(?:\{[^}]*\})?\s+([^\s]+)")
 
 
-def read_metrics(port: int, path: Path) -> dict[str, float]:
-    with urlopen(f"http://127.0.0.1:{port}/metrics", timeout=5) as response:
+def read_metrics(port: int | str, path: Path) -> dict[str, float]:
+    url = f"http://127.0.0.1:{port}/metrics" if isinstance(port, int) else port
+    with urlopen(url, timeout=5) as response:
         body = response.read().decode("utf-8")
     path.write_text(body, encoding="utf-8")
     metrics: dict[str, float] = {}

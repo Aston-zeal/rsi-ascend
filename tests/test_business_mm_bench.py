@@ -189,13 +189,14 @@ def test_content_ttft_qps_700_tokens_and_vllm_summary(tmp_path: Path) -> None:
     assert "base64" not in details.read_text(encoding="utf-8")
 
 
-def test_reasoning_content_starts_ttft_and_last_generated_chunk_drives_tpot(tmp_path: Path) -> None:
+@pytest.mark.parametrize("reasoning_field", ["reasoning_content", "reasoning"])
+def test_reasoning_starts_ttft_and_last_generated_chunk_drives_tpot(tmp_path: Path, reasoning_field: str) -> None:
     requests = tmp_path / "requests.json"
     write_requests(requests, count=1)
 
     def responder(payload: dict[str, Any]) -> list[tuple[float, Event]]:
         return [
-            (0.02, chunk(reasoning="analyzing")),
+            (0.02, {"choices": [{"index": 0, "delta": {reasoning_field: "analyzing"}}]}),
             (0.15, chunk(content="answer")),
             (0, usage(2)),
             (0, "[DONE]"),

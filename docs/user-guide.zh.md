@@ -244,3 +244,70 @@ rsi-ascend run --target target.cannbot-triton.full.yaml
 - 完整 CANNBot agent 工作流不包含在“分析全部在本机”的模式中；其内部 agent 会自行分析和决策。
 - 真实 vLLM-Ascend、CANNBot 完整插件、msAgent、kg-tools 和各 agent CLI 的对接仍需要在你的昇腾环境做首次联调。
 - 第一次用于生产配置前，先用小模型、单周期、较少请求验证：基线可重复、回滚干净、精度命令可信、报告中的数字与原始压测一致。
+
+## 以 Decode TPOT 为主目标
+
+以下片段合并到已有的业务 target，用新的 `session.work_dir` 启动。示例中的 2.15 是整机每秒发出的请求数，验收用各轮实际完成请求数折算的物理卡 QPS。8 卡 16 die 的分母填 8。
+
+```yaml
+server:
+  total_cards: 8
+workload:
+  request_rate: 2.15
+  input_len: 12000
+  output_len: 700
+  num_prompts: 100
+objective:
+  primary_metric: tpot_avg_ms
+  incremental_improvement: true
+  min_round_qps_per_card: 0.2
+  accuracy:
+    tolerance: 0
+    tolerances: {gpqa: 0, mme: 0}
+slo:
+  ttft_p50_ms: 550
+  tpot_avg_ms: 9
+  min_qps_per_card: 0.2
+```
+
+保留 target 已配置的 GPQA、MME 评测命令和 15 图请求文件。协调器逐请求核对服务端 token 数，并逐轮检查完成吞吐。已满足的 TTFT p50 约束继续生效。尚未达到最终 SLO 时，稳定的中间收益仍可进入下一轮。TPOT 主目标的正收益表示耗时下降百分比。当前 SLO 实现对两个延迟阈值均使用严格小于。
+
+开启 `bench.business_mm_stage_metrics` 后，规划器从有计数器的压测轮中计算各角色按样本数加权的排队、Prefill 和 KV 传输均值，以及每次 draft 接受的草稿 token 数。PD 设备 profiling 的 `by_role.*.moe_overlap` 按导出文件和设备记录专家 GEMM、dispatch/combine 和集合通信的区间并集及交集，单位为微秒。输入 CSV 需要带微秒时间戳和时长。通信落在专家 GEMM 之外的时间仍可能被其他计算覆盖。
+
+`evidence.identity_commands` 可配置命名的只读采集命令。协调器在服务就绪后、每次测量开始前执行，每条命令仅输出一个 64 位十六进制 SHA-256。可以分别记录镜像、权重清单、P/D 实际加载的算子和拓扑。保留键 `workload` 绑定业务输入，候选与参考的该项摘要必须一致。例如：
+
+```yaml
+evidence:
+  identity_commands:
+    workload: "sha256sum /data/rsi-ascend/business-mm/requests.json | cut -d ' ' -f 1"
+```
+
+请求文件包含可变 URL 时，请让采集命令覆盖图片内容清单。摘要覆盖范围由命令实际读取的内容决定。新会话也会保存 target 关键字段的配置指纹；旧状态文件缺少该信息时按原方式恢复。
+
+`summary.json` 记录运行时摘要、测量次数、测量占用的物理卡小时和首次保留主目标正收益时累计的测量卡小时。这里的卡时按测量调用的墙钟时间乘以配置的物理卡数估算，包含该次服务启动、预热、压测、精度和停止，独立 profiling、编译和 agent 规划另计。mock 服务不输出物理卡小时。
+
+### 离线回放 A3 W8A8 Decode
+
+`replay-decode` 在本地读取归档的 target-step-profile、target-operator-profile、MoE-target-counters、target-completed-QPS 和 MoE-kernels.zip。它核对 rank、形状、计数、控制版本及每轮实际负载，生成决策明细和 CANNBot 工作流。准备包不会启动 CANNBot 或访问 NPU。
+
+```sh
+rsi-ascend replay-decode --archive ./outputs --out ./w8a8-replay --control moe-prefix --execution-dir /probe/rsi-decode-replay --code-dir /probe/rsi-decode-source
+```
+
+此回放适配该归档的 CloudMoeFusion 格式。它比较通信独占的典型区间和专家 MAC/MTE2 活动估计来安排实验。两个量含义不同，排序可用于选第一项实验，收益由 A/B 决定。单一 MTP 深度只支持计算验证成本固定时所需的 token 数。重复运行时使用新的输出目录。执行机路径只写入任务单，实际资源可用时再将包放入该目录、准备匹配镜像的隔离源码和 OPP。包中 `launch.sh` 调用项目已有的 CANNBot orchestrator，`compare.py` 检查 EP8 全 rank 输出、专家计数和两轮 A/B 时间区间。
+
+可选的 `--mtp-trial trial.json` 接受只改草稿深度的对照结果。顶层字段 `only_change` 填 `num_speculative_tokens`，`kernel_sha256` 填实际对照算子的摘要；`request_file_sha256`、`model`、`topology`、`images_per_request`、`max_concurrency`、`hardware` 与基线一致。`runs` 使用 target-completed-QPS 的单轮字段，至少提供两轮。若每轮满足负载和 TTFT 限制、TPOT 均优于最快的控制轮，且每轮验证产出均提高，回放会优先提出独立的 MTP 复验。正式保留仍须通过协调器端到端评测和精度门禁。
+
+### 从归档判断进入协调器实验
+
+在增量 TPOT target 中设置 `profile.decode_replay_decision` 为回放产生的 `decision.json`。相对路径以 target 文件所在目录为基准。设置 `evidence.identity_commands.workload` 和 `operator`，分别采集实际请求文件和实际加载的控制算子 SHA-256。协调器核对模型名、物理卡数、两个摘要和当前堆栈，然后通过原有策略、CANNBot 桥接、隔离 worktree、端到端测量和精度门禁派发实验。所用归档由会话指纹绑定。当前自动派发支持专家 GEMM 与通信重叠两个方向。
+
+专家 GEMM 的性能判定为无可测收益或性能回退时，协调器在同一 KERNEL 阶段自动派发通信重叠任务，再次经过预算检查。精度、负载口径、启动及构建失败分别保留原判定原因。任务、测量和下一步保存在 `kernel/<attempt>/decode-experiment.json`、`state.json` 和 `summary.json`。两个实验之间可恢复；若在执行中异常退出且没有已保存的判定，先检查在途任务的日志和 worktree，以免重复执行。
+
+离线分支演练可运行 `python -m examples.simulate_decode_route --archive ./outputs --decision ./outputs/W8A8-Decode-CANNBot-replay/decision.json --out ./simulation`。该入口使用本地模拟服务与专家后端，读取已有控制组轮次和精度，向候选注入已声明的结果。输出目录须为新目录。平收益场景会在两项实验之间中断一次，再重新创建协调器继续。
+
+### Decode MTP 深度对照
+
+归档路由在专家 GEMM 和通信重叠均因端到端性能被拒绝后，可进入 `mtp`。协调器检查当前阶段预算、speculative lever、控制组精度、当前生效的草稿深度和逐轮 Decode verification 计数。对固定深度，按接受前缀模型估算加深一层的乐观收益上限；上限落在测量噪声内就跳过。已有匹配深度对照、且回放优先推荐 MTP 时，也可直接独立复验。
+
+MTP 使用 PD 启动脚本已有的 `RSI_PD_DECODE_MTP_TOKENS`，只改变 D 的草稿深度。业务 benchmark 根据 target 中声明的 P/D readiness 地址采集同一批定时轮的 counters。更新执行环境时需要同步 benchmark 和 PD 计数器脚本。各轮实际提议数须与验证次数和所测深度一致，角色集合也须能与控制组对齐。每轮平均产出用 `1 + sum(accepted_tokens) / sum(drafts)` 计算。端到端 TPOT 改善、完成吞吐、TTFT 和 GPQA、MME 门禁共同决定保留。跳过原因、两组深度和产出写入 `summary.json` 的 `decode_route`。

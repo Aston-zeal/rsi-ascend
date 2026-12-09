@@ -241,10 +241,11 @@ def cmd_kb(args: argparse.Namespace) -> None:
     path = Path(args.path) if args.path else None
     if path is None:
         cfg = _config(args)
-        path = cfg.work_dir() / "recipe_kb.sqlite3"
+        path = Path(cfg.get("kb.path") or cfg.work_dir() / "recipe_kb.sqlite3")
     if not path.is_file():
         sys.exit(f"error: no knowledge base at {path}")
-    for recipe in RecipeKB(path).all():
+    metrics = (None, "tpot_avg_ms") if args.path else (cfg.get("objective.primary_metric"),)
+    for recipe in (row for metric in metrics for row in RecipeKB(path, metric=metric).all()):
         lessons = len(recipe.what_worked) + len(recipe.what_failed) + len(recipe.pitfalls)
         print(f"{recipe.identity.canonical_id()}  best={recipe.best_metric} ({recipe.metric_name})  sessions={recipe.sessions}  lessons={lessons}")
 
@@ -282,6 +283,16 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--mock", action="store_true", help="write an offline demo target instead")
     init.add_argument("--force", action="store_true")
     init.set_defaults(func=cmd_init)
+
+    from .decode_replay import run as replay_decode
+    replay = sub.add_parser("replay-decode", help="replay an archived A3 W8A8 decode capture locally and prepare a CANNBot workflow")
+    replay.add_argument("--archive", required=True, help="directory containing A3-W8A8 target profile, PMU, business measurements and kernel bundle")
+    replay.add_argument("--out", required=True, help="new local output directory")
+    replay.add_argument("--mtp-trial", help="optional matched depth-only business A/B trial JSON")
+    replay.add_argument("--control", default="moe-prefix")
+    replay.add_argument("--execution-dir", required=True, help="future absolute path of the bundle on the execution host")
+    replay.add_argument("--code-dir", required=True, help="future isolated source worktree path on the execution host")
+    replay.set_defaults(func=replay_decode)
 
     run = sub.add_parser("run", help="run (or resume) a session")
     run.add_argument("--target", required=True)

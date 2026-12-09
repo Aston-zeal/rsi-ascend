@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from .config import Config
 from .executor import CommandResult, ExecError, SshExecutor
-from .profiler import KERNEL_DETAILS, PROFILE_DIR_SUFFIX, Profiler, summarize_kernels
+from .profiler import KERNEL_DETAILS, PROFILE_DIR_SUFFIX, Profiler, moe_overlap, summarize_kernels
 
 _ERROR_TAIL_CHARS = 2000
 _WORKLOAD_TIMEOUT_S = 1800.0
@@ -253,7 +253,7 @@ class RemotePdTorchNpuProfiler(RemoteTorchNpuProfiler):
                 for index, path in enumerate(sorted(paths), 1):
                     text = self._docker(["cat", path], 90)
                     (local / f"{index:02d}-{KERNEL_DETAILS}").write_text(text, encoding="utf-8")
-                    rows.extend(row for row in csv.DictReader(io.StringIO(text)))
+                    rows.extend({**row, "_trace_file": path} for row in csv.DictReader(io.StringIO(text)))
                 if rows:
                     return rows, paths
             if not analysed:
@@ -301,6 +301,7 @@ class RemotePdTorchNpuProfiler(RemoteTorchNpuProfiler):
             roles[role] = summarize_kernels(
                 rows, top_k=int(self.cfg.get("profile.top_k", 15)), head_pct=float(self.cfg.get("profile.head_pct", 5.0)),
             )
+            roles[role]["moe_overlap"] = moe_overlap(rows)
         heads = [{**row, "role": role} for role, data in roles.items() for row in data["heads"]]
         top = [{**row, "role": role} for role, data in roles.items() for row in data["top_kernels"]]
         return {

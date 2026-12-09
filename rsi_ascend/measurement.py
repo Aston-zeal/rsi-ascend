@@ -8,6 +8,7 @@ and accuracy gates, and only then decides whether a candidate stays.
 from __future__ import annotations
 
 import math
+import re
 import statistics
 import time
 from collections.abc import Callable, Mapping
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Config
-from .executor import Executor
+from .executor import ExecError, Executor
 from .state import KEEP, REVERT, STACK, MeasurementRecord
 from .util import fingerprint
 
@@ -57,6 +58,7 @@ class BenchMetrics:
     completed: int | None = None
     duration_s: float = 0.0
     qps_per_card: float | None = None
+    pd_stages: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {f.name: getattr(self, f.name) for f in fields(self)}
@@ -73,6 +75,7 @@ class Decision:
     gain_pct: float
     reason: str
     confirm_needed: bool = False  # the gain is implausibly large: confirm with an independent measurement
+    performance_rejected: bool = False
 
 
 class BenchError(Exception):
@@ -103,10 +106,11 @@ def keep_threshold_pct(cfg: Config, cycle: int) -> float:
     return base + 0.9 / max(1, int(cycle))
 
 
-def gain_pct(value: float | None, reference: float | None) -> float | None:
+def gain_pct(value: float | None, reference: float | None, *, metric: str = "output_tps") -> float | None:
     if value is None or reference is None or reference <= 0:
         return None
-    return (value - reference) / reference * 100.0
+    direction = -1 if metric == "tpot_avg_ms" else 1
+    return direction * (value - reference) / reference * 100.0
 
 
 def _normalize_accuracy_details(scores: Mapping[Any, Any]) -> dict[str, float]:
@@ -196,22 +200,36 @@ SLO_METRICS = {
 
 
 def _incremental_performance(
-    cfg: Config, candidate: MeasurementRecord, reference: MeasurementRecord | None, policy_gain: float, cycle: int,
+    cfg: Config, candidate: MeasurementRecord, reference: MeasurementRecord | None, policy_gain: float, cycle: int, *, primary_only: bool = False,
 ) -> Decision:
     for row in candidate.rounds or [candidate.median]:
         if row.get("success_rate") != 1.0:
             return Decision(REVERT, policy_gain, "every benchmark round must complete all requests successfully")
     if reference is None:
         return Decision(REVERT, policy_gain, "incremental tuning requires a measured reference")
-    if candidate.slo_ok is True and reference.slo_ok is False:
+    required_qps = cfg.get("objective.min_round_qps_per_card")
+    if required_qps is not None:
+        if not candidate.rounds:
+            return Decision(REVERT, policy_gain, "per-round QPS gate requires individual rounds")
+        for row in candidate.rounds:
+            qps = row.get("qps_per_card")
+            if not isinstance(qps, (int, float)) or not math.isfinite(qps) or qps < required_qps:
+                return Decision(REVERT, policy_gain, f"a measured round missed {required_qps:g} completed QPS per physical card")
+    if not primary_only and candidate.slo_ok is True and reference.slo_ok is False:
         return Decision(KEEP, policy_gain, "all final business SLOs are met")
     primary = str(cfg.get("objective.primary_metric", "output_tps"))
-    directions = {primary: 1}
+    directions = {primary: -1 if primary == "tpot_avg_ms" else 1}
     for limit, metric in SLO_METRICS.items():
         if isinstance(cfg.get(f"slo.{limit}"), (int, float)):
             directions[metric] = 1 if limit == "min_qps_per_card" else -1
     noise = float(cfg.get("measurement.noise_pct", 3.0))
     threshold = keep_threshold_pct(cfg, cycle)
+    ttft_limit = cfg.get("slo.ttft_p50_ms")
+    if ttft_limit is not None:
+        previous = reference.median.get("ttft_p50_ms")
+        current = candidate.median.get("ttft_p50_ms")
+        if isinstance(previous, (float, int)) and previous < ttft_limit and isinstance(current, (float, int)) and current >= ttft_limit:
+            return Decision(REVERT, policy_gain, "previously satisfied TTFT p50 limit would be violated")
     improvements = []
     for metric, direction in directions.items():
         value = candidate.median.get(metric)
@@ -223,12 +241,14 @@ def _incremental_performance(
             return Decision(REVERT, policy_gain, f"incremental comparison needs a positive reference for `{metric}`")
         improvement = direction * gain
         if improvement < -noise:
-            return Decision(REVERT, policy_gain, f"`{metric}` regressed by {-improvement:.2f}% beyond the {noise:g}% noise band")
+            return Decision(REVERT, policy_gain, f"`{metric}` regressed by {-improvement:.2f}% beyond the {noise:g}% noise band", performance_rejected=True)
         if improvement > threshold and (improvement > noise or _rounds_overlap(candidate, reference, metric) is False):
+            if primary_only and metric != primary:
+                continue
             improvements.append(f"`{metric}` improved by {improvement:.2f}%")
     if improvements:
         return Decision(KEEP, policy_gain, ", ".join(improvements))
-    return Decision(REVERT, policy_gain, "no target metric showed a measurable improvement")
+    return Decision(REVERT, policy_gain, "no target metric showed a measurable improvement", performance_rejected=True)
 
 
 def decide(
@@ -240,6 +260,7 @@ def decide(
     reference_accuracy: float | None,
     cycle: int,
     accuracy_required: bool = False,
+    primary_only: bool = False,
     reference_accuracy_details: dict[str, float] | None = None,
 ) -> Decision:
     """Judge a measured candidate against the reference it was built on.
@@ -253,10 +274,12 @@ def decide(
     if candidate.error:
         return Decision(REVERT, 0.0, f"measurement failed: {candidate.error}")
     value = candidate.primary(metric)
-    gain = gain_pct(value, reference_metric)
+    gain = gain_pct(value, reference_metric, metric=metric)
     if gain is None:
         return Decision(REVERT, 0.0, f"primary metric `{metric}` is missing from the measurement")
 
+    if reference_record and reference_record.runtime_digests.get("workload") != candidate.runtime_digests.get("workload"):
+        return Decision(REVERT, gain, "runtime workload digest differs from the measured reference")
     incremental = cfg.get("objective.incremental_improvement", False)
     if candidate.slo_ok is False and not incremental:
         return Decision(REVERT, gain, "SLO violated (latency target or request success)")
@@ -279,8 +302,17 @@ def decide(
                 f"accuracy dropped by {reference_accuracy - candidate.accuracy:.3f} (tolerance {tolerance:.3f})",
             )
 
+    if primary_only:
+        for suite in ("gpqa", "mme"):
+            before = (reference_accuracy_details or {}).get(suite)
+            after = (candidate.accuracy_details or {}).get(suite)
+            if before is None or after is None or after < before:
+                return Decision(REVERT, gain, f"MTP requires measured {suite} without score loss")
+        limit = cfg.get("slo.ttft_p50_ms")
+        if limit is not None and candidate.median.get("ttft_p50_ms", math.inf) >= limit:
+            return Decision(REVERT, gain, "MTP candidate misses TTFT p50 target")
     if incremental:
-        return _incremental_performance(cfg, candidate, reference_record, gain, cycle)
+        return _incremental_performance(cfg, candidate, reference_record, gain, cycle, primary_only=primary_only)
 
     noise = float(cfg.get("measurement.noise_pct", 3.0))
     threshold = keep_threshold_pct(cfg, cycle)
@@ -390,6 +422,15 @@ class Measurer:
                 self.log("server_launch_failed", label=label, error=str(exc), log_tail=exc.log_tail[-2000:])
             return record
         try:
+            for component, command in self.cfg.get("evidence.identity_commands", {}).items():
+                try:
+                    result = self.executor.run(command, timeout_s=120)
+                except (OSError, ExecError) as exc:
+                    raise BenchError(f"could not collect runtime digest for {component}") from exc
+                digest = result.stdout.strip().lower()
+                if not result.ok or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                    raise BenchError(f"identity command for {component} must return a single SHA-256 digest")
+                record.runtime_digests[component] = digest
             for index in range(int(self.cfg.get("measurement.warmup_rounds", 1))):
                 metrics = self.bench.run_round(f"{label}-warmup{index + 1}", stack_fingerprint=fp, out_dir=out_dir)
                 self._with_qps_per_card(metrics)
@@ -405,6 +446,9 @@ class Measurer:
                 if values:
                     record.median[key] = statistics.median(values)
             record.slo_ok = self.slo_ok(record.median)
+            floor = self.cfg.get("objective.min_round_qps_per_card")
+            if floor is not None and any(not isinstance(r.get("qps_per_card"), (int, float)) or not r["qps_per_card"] >= floor for r in rounds):
+                record.slo_ok = False
             reject_by_slo = (
                 record.slo_ok is False and label != "baseline"
                 and not self.cfg.get("objective.incremental_improvement", False)
@@ -450,9 +494,9 @@ class Measurer:
 
 def confirmation_agrees(first: MeasurementRecord, second: MeasurementRecord, reference_metric: float | None, threshold_pct: float, *, metric: str) -> bool:
     """Whether an independent re-measurement confirms a gain above the threshold."""
-    if second.error or second.slo_ok is False:
+    if second.error or second.slo_ok is False or first.runtime_digests != second.runtime_digests:
         return False
-    gains = [gain_pct(r.primary(metric), reference_metric) for r in (first, second)]
+    gains = [gain_pct(r.primary(metric), reference_metric, metric=metric) for r in (first, second)]
     if any(g is None for g in gains):
         return False
     return all(g > threshold_pct for g in gains)  # type: ignore[operator]

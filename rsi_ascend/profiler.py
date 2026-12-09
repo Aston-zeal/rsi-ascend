@@ -107,6 +107,85 @@ def summarize_kernels(rows: list[dict], *, top_k: int, head_pct: float) -> dict[
 # ----- artifact discovery (local file system) -------------------------------------------
 
 
+def pd_stage_evidence(rounds: list[dict[str, Any]]) -> dict[str, Any]:
+    """Pool histogram means by sample count and counters by draft count within each role."""
+    hist_names = ("request_queue_time_seconds", "request_prefill_time_seconds", "mooncake_xfer_time_seconds")
+    observations: dict[str, Any] = {}
+    for row in rounds:
+        for role, stage in (row.get("pd_stages") or {}).items():
+            if not isinstance(stage, dict):
+                continue
+            role_data = observations.setdefault(role, {"histograms": {}, "drafts": 0, "accepted": 0})
+            for key in hist_names:
+                stat = (stage.get("histograms") or {}).get(key) or {}
+                count, mean = stat.get("count"), stat.get("mean")
+                if isinstance(count, int) and count > 0 and isinstance(mean, (int, float)) and mean >= 0:
+                    pair = role_data["histograms"].setdefault(key, [0, 0.0])
+                    pair[0] += count
+                    pair[1] += count * mean
+            counters = stage.get("counters") or {}
+            drafts = counters.get("spec_decode_num_drafts_total")
+            accepted = counters.get("spec_decode_num_accepted_tokens_total")
+            if isinstance(drafts, (float, int)) and drafts > 0 and isinstance(accepted, (float, int)) and accepted >= 0:
+                role_data["drafts"] += drafts
+                role_data["accepted"] += accepted
+    result = {}
+    for role, data in observations.items():
+        values = {key.removesuffix("_seconds") + "_mean_ms": round(total * 1000 / count, 3)
+                  for key, (count, total) in data["histograms"].items()}
+        if data["drafts"]:
+            values["accepted_draft_tokens_per_draft"] = round(data["accepted"] / data["drafts"], 3)
+        if values:
+            result[role] = values
+    return result
+
+
+def moe_overlap(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Intersect measured device intervals within each export and device clock domain."""
+    from collections import defaultdict
+    from decimal import Decimal, InvalidOperation
+
+    groups = defaultdict(list)
+    for row in rows:
+        name = str(row.get("Name") or "").lower()
+        if "groupedmatmul" in name or "grouped_matmul" in name:
+            kind = 0
+        elif name.startswith(("hcom_", "hccl")) or "moedistributedispatch" in name or "moedistributecombine" in name:
+            kind = 1
+        else:
+            continue
+        try:
+            start = Decimal(str(row.get("Start Time(us)")).strip())
+            duration = Decimal(str(row.get("Duration(us)")).strip())
+        except InvalidOperation:
+            continue
+        if not start.is_finite() or not duration.is_finite() or duration <= 0:
+            continue
+        domain = (row.get("_trace_file", ""), str(row.get("Device_id", row.get("Device ID", row.get("Device Id", "")))))
+        groups[domain].extend([(start, kind, 1), (start + duration, kind, -1)])
+
+    result = []
+    for (source, device), events in sorted(groups.items()):
+        active = [0, 0]
+        gemm = communication = overlap = Decimal(0)
+        events.sort()
+        previous = events[0][0]
+        for timestamp, kind, delta in events:
+            elapsed = timestamp - previous
+            if active[0]:
+                gemm += elapsed
+            if active[1]:
+                communication += elapsed
+            if all(active):
+                overlap += elapsed
+            active[kind] += delta
+            previous = timestamp
+        result.append({"trace": source, "device": device, "expert_gemm_us": float(gemm),
+                       "communication_us": float(communication), "overlap_us": float(overlap),
+                       "communication_outside_expert_gemm_us": float(communication - overlap)})
+    return result
+
+
 def profile_dirs(out_dir: str | Path) -> list[Path]:
     """Every ``*_ascend_pt`` directory under ``out_dir`` (at any depth), newest first."""
     root = Path(out_dir)

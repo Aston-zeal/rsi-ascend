@@ -70,6 +70,7 @@ class CannbotTritonBridge(KernelBridge):
         return (
             f"Run the installed CANNBot `{PLUGIN_NAME}` plugin end to end, Phase 0 through Phase 7, "
             f"in this project: {project}.\n"
+            f"Coordinator PD measurements: {json.dumps(task.serving_evidence)}\n"
             f"Input mode: Mode C (existing Ascend NPU Triton kernel). Source kernel: {target}.\n"
             "Do not replace the plugin workflow with a skills-only imitation. Execute its real task construction, "
             "design, code generation, full precision verification, Phase 4 performance optimization, final report, "

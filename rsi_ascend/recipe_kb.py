@@ -139,7 +139,7 @@ class KBHit:
     recipe: Recipe
 
 
-def _schema() -> list[str]:
+def _schema(table: str) -> list[str]:
     """Return the DDL: one table, plus one index per lookup tier the existing keys cannot serve.
 
     Rows live in a single table with a JSON column holding the whole recipe and
@@ -148,7 +148,7 @@ def _schema() -> list[str]:
     """
     columns = ", ".join(f"{name} TEXT NOT NULL" for name in IDENTITY_FIELDS)
     statements = [
-        f"CREATE TABLE IF NOT EXISTS {_TABLE} ("
+        f"CREATE TABLE IF NOT EXISTS {table} ("
         f"{columns},"
         " best_metric REAL,"
         " updated_unix REAL NOT NULL,"
@@ -162,7 +162,7 @@ def _schema() -> list[str]:
         if any(key[: len(kept)] == kept for key in keys):
             continue
         statements.append(
-            f"CREATE INDEX IF NOT EXISTS {_TABLE}_tier{number} ON {_TABLE} ({', '.join(kept)})"
+            f"CREATE INDEX IF NOT EXISTS {table}_tier{number} ON {table} ({', '.join(kept)})"
         )
         keys.append(kept)
     return statements
@@ -194,11 +194,14 @@ def _apply_best(
     """Overwrite the best-known stack, only when a new one is given that is at least as good."""
     if best_config is None or best_metric is None:
         return
-    if recipe.best_metric is None or best_metric >= recipe.best_metric:
-        recipe.best_config = best_config
-        recipe.best_metric = best_metric
-        recipe.metric_name = metric_name
-        recipe.stack_fingerprint = stack_fingerprint
+    if recipe.best_metric is not None:
+        worse = best_metric > recipe.best_metric if metric_name == "tpot_avg_ms" else best_metric < recipe.best_metric
+        if worse:
+            return
+    recipe.best_config = best_config
+    recipe.best_metric = best_metric
+    recipe.metric_name = metric_name
+    recipe.stack_fingerprint = stack_fingerprint
 
 
 def _encode_lesson(lesson: Lesson) -> dict[str, Any]:
@@ -270,7 +273,8 @@ class RecipeKB:
     and an interrupted or failing call leaves the previous recipe intact.
     """
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, metric: str | None = None) -> None:
+        self._table = "recipes_tpot" if metric == "tpot_avg_ms" else _TABLE
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -278,7 +282,7 @@ class RecipeKB:
             str(self.path), timeout=30.0, isolation_level=None, check_same_thread=False
         )
         with self._lock, self._transaction():
-            for statement in _schema():
+            for statement in _schema(self._table):
                 self._conn.execute(statement)
 
     @contextlib.contextmanager
@@ -308,7 +312,7 @@ class RecipeKB:
     def _load_or_new(self, identity: RecipeIdentity) -> Recipe:
         """Return the stored recipe, or a fresh empty one.  Only valid inside a transaction."""
         text = self._select(
-            f"SELECT recipe FROM {_TABLE} WHERE {self._where(IDENTITY_FIELDS)}", identity.key()
+            f"SELECT recipe FROM {self._table} WHERE {self._where(IDENTITY_FIELDS)}", identity.key()
         )
         if text is not None:
             return _decode(text)
@@ -331,7 +335,7 @@ class RecipeKB:
         """Write ``recipe`` to its row.  Only valid inside a transaction."""
         placeholders = ", ".join("?" * (len(IDENTITY_FIELDS) + 3))
         self._conn.execute(
-            f"INSERT OR REPLACE INTO {_TABLE}"
+            f"INSERT OR REPLACE INTO {self._table}"
             f" ({', '.join(IDENTITY_FIELDS)}, best_metric, updated_unix, recipe)"
             f" VALUES ({placeholders})",
             (*recipe.identity.key(), recipe.best_metric, recipe.updated_unix, _encode(recipe)),
@@ -347,9 +351,10 @@ class RecipeKB:
             if confidence < min_confidence:
                 continue
             kept = [name for name in IDENTITY_FIELDS if name not in dropped]
+            order = "ASC" if self._table == "recipes_tpot" else "DESC"
             sql = (
-                f"SELECT recipe FROM {_TABLE} WHERE {self._where(kept)}"
-                " ORDER BY best_metric IS NULL, best_metric DESC, updated_unix DESC LIMIT 1"
+                f"SELECT recipe FROM {self._table} WHERE {self._where(kept)}"
+                f" ORDER BY best_metric IS NULL, best_metric {order}, updated_unix DESC LIMIT 1"
             )
             text = self._select(sql, [getattr(identity, name) for name in kept])
             if text is not None:
@@ -359,7 +364,7 @@ class RecipeKB:
     def get(self, identity: RecipeIdentity) -> Recipe | None:
         """Return the recipe stored under exactly ``identity``, or ``None``."""
         text = self._select(
-            f"SELECT recipe FROM {_TABLE} WHERE {self._where(IDENTITY_FIELDS)}", identity.key()
+            f"SELECT recipe FROM {self._table} WHERE {self._where(IDENTITY_FIELDS)}", identity.key()
         )
         return None if text is None else _decode(text)
 
@@ -367,7 +372,7 @@ class RecipeKB:
         """Return every stored recipe, ordered by identity fields."""
         with self._lock:
             cursor = self._conn.execute(
-                f"SELECT recipe FROM {_TABLE} ORDER BY {', '.join(IDENTITY_FIELDS)}"
+                f"SELECT recipe FROM {self._table} ORDER BY {', '.join(IDENTITY_FIELDS)}"
             )
             rows = cursor.fetchall()
             cursor.close()
