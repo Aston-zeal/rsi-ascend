@@ -289,12 +289,19 @@ def build_parser() -> argparse.ArgumentParser:
     replay.add_argument("--archive", required=True, help="directory containing A3-W8A8 target profile, PMU, business measurements and kernel bundle")
     replay.add_argument("--out", required=True, help="new local output directory")
     replay.add_argument("--mtp-trial", help="optional matched depth-only business A/B trial JSON")
+    replay.add_argument("--roofline-input", type=Path, help="matched single-die INT8 compute and HBM evidence")
     replay.add_argument("--production-routing", type=Path, help="sampled EP8 production call records")
     replay.add_argument("--control-probe", type=Path, help="control probe rank files and provenance")
     replay.add_argument("--control", default="moe-prefix")
     replay.add_argument("--execution-dir", required=True, help="future absolute path of the bundle on the execution host")
     replay.add_argument("--code-dir", required=True, help="future isolated source worktree path on the execution host")
     replay.set_defaults(func=replay_decode)
+
+    from .roofline import command as roofline_command
+    roofline = sub.add_parser("roofline", help="model compute and HBM ceilings for single-die operator samples")
+    roofline.add_argument("--input", type=Path, required=True)
+    roofline.add_argument("--out", type=Path, required=True)
+    roofline.set_defaults(func=roofline_command)
 
     from .probe_contract import verify_command
     verify = sub.add_parser("verify-probe", help="check a frozen probe against the SHA-256 recorded by the coordinator")

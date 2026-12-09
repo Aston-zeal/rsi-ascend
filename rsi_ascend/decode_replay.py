@@ -140,6 +140,15 @@ def run(args):
     data = [f.read_bytes() for f in files]
     result = analyze(*(json.loads(b) for b in data), args.control, cards=8, qps_floor=0.2, target_ms=9)
     result["inputs_sha256"] = {f.name: hashlib.sha256(b).hexdigest() for f, b in zip(files, data)}
+    if getattr(args, "roofline_input", None):
+        from .roofline import read_report
+        result["roofline"] = read_report(args.roofline_input, replay=result)
+    else:
+        result["roofline"] = {"status": "insufficient_evidence", "required": [
+            "per-die dense INT8 compute ceiling and HBM bandwidth with source",
+            "same invocation and rank: useful operation count (or active expert GEMM shapes) and HBM read+write bytes",
+            "aligned device duration to compare achieved performance with the model",
+        ]}
     if len(result["per_rank"]) != 8:
         raise ValueError("the A3 TP4 DP2 replay requires all eight decode ranks")
     if args.mtp_trial:
@@ -247,7 +256,7 @@ def handoff(out, result, location, source, tiling):
     note = decode_experiment_note(result["priority"])
     if result["priority"] == "mtp":
         task = KernelTask(kernel="MTP depth validation", backend="ops-perf-optimize", soc="Ascend910_9391", heads=[],
-                          evidence=f"Read {location}/decision.json", serving_evidence=result["mtp_trial"],
+                          evidence=f"Read {location}/decision.json", serving_evidence={**result["mtp_trial"], "roofline": result.get("roofline")},
                           note="Coordinate a depth-only A/B/B/A using the recorded control and trial depth. Use the unchanged weights and binary, actual completed QPS, TTFT, TPOT, emitted tokens per verification and full GPQA/MME. The EP8 probe cannot validate an MTP change.")
         write_cannbot_workflow(task, out, code_dir=source, execution_dir=location)
         return
@@ -256,6 +265,7 @@ def handoff(out, result, location, source, tiling):
                       backend="ops-perf-optimize", evidence=f"Read {location}/decision.json with per-rank counters and hashes.",
                       note=note, heads=[], soc="Ascend910_9391", serving_evidence={
                           "callsite_contract": result["callsite_contract"],
+                          "roofline": result.get("roofline"),
                           "priority": result["priority"], "reference": business, "timings": result["median_of_ranks"],
                           "tiling_key": tiling, "image_digest": result["image_digest"],
                           "setup": "Use an isolated copy of the matching operator/serving source and vendor OPP. Rebuild the control and match its binary SHA before profiling. Point the compiler at the edited source and verify the candidate digest actually loaded in each D worker.",

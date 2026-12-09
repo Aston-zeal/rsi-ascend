@@ -1,0 +1,14 @@
+{
+  "hardware": {
+    "soc": "example", "scope": "die", "dtype": "int8", "kind": "synthetic",
+    "peak_tops": 100, "hbm_gbps": 1000, "source": "Illustrative numbers for unit checks"
+  },
+  "samples": [
+    {
+      "id": "expert-gemm", "scope": "die", "dtype": "int8",
+      "gemms": [{"m": 16, "n": 1024, "k": 1024}],
+      "hbm_bytes": 1081344, "traffic_kind": "synthetic", "duration_us": 2,
+      "source": "Synthetic same-invocation read and write traffic and duration"
+    }
+  ]
+}

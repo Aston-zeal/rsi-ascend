@@ -331,3 +331,11 @@ MTP 使用 PD 启动脚本已有的 `RSI_PD_DECODE_MTP_TOKENS`，只改变 D 的
 归档 Decode 算子候选在 state.json 和 decode_route.history 中记录 source_snapshot。用 `rsi-ascend restore-decode-source --checkout <本地仓库> --base-commit <提交> --patch <candidate.patch> --sha256 <摘要> --out <新目录>` 可在拥有该提交的新会话恢复源码。部署所需的算子二进制仍需按原环境构建或取回，并验证实际加载摘要。
 
 有源码快照的 Decode 候选在测量前后和写入配方库前会核对 Git 基线提交、归档补丁 SHA-256 和当前工作树差异。可续跑的实验在每个正式压测轮次结束后以及精度测量结束后，重新执行目标文件的 evidence.identity_commands。只有摘要与本次启动一致的轮次才进入断点；缺少逐轮校验标记的旧断点会重新测量。算子摘要所覆盖的对象由目标文件的采集命令决定。
+
+### 单 die Roofline 性能模型
+
+运行 `rsi-ascend roofline --input examples/roofline.synthetic.json --out roofline.json` 可复算合成示例。hardware 指定 SoC、精度、单 die 的稠密算力（十进制 TOP/s）、HBM 带宽（十进制 GB/s）、来源及口径。specified 为规格值，calibrated 为指定环境的实测参考峰值，synthetic 仅用于模拟。每个 sample 对应一个 die 上的一次调用，给出运算数或各个实际 GEMM 的 M、N、K，以及同范围 HBM 读写字节总和。一次乘加计 2 ops。对于 MoE，M 是相应专家实际收到的 token 数。若用理论访存量要标记 modeled，并在 source 声明缓存复用、权重读取等假设。
+
+令 I=ops/HBM 字节，吞吐上限为 min(计算峰值, HBM 带宽 × I)，理想耗时为计算和访存所需时间的较大者。可选 duration_us 用于计算实测吞吐和达到模型上限的比例。above_model_ceiling 提示核对口径、峰值或缓存假设。单 die 输入不可混用整卡、整机峰值；专家 GEMM 的 ops、访存量、时长必须属于同一范围。融合算子总时长不能冒充内部 GEMM 的时长。该模型未计入 HCCL、分发、同步及跨算子重叠，算子余量不能直接换算成 TPOT。
+
+在 W8A8 回放添加 `--roofline-input <json>` 会将模型结果及输入摘要写入 decision.json 和 CANNBot 实验单。除示例字段外，输入须给出对应的 kernel_sha256、workload_sha256，各样本的 rank 使用归档里的完整名称。没有配套数据时回放会列出补采项，沿用原有 profiling 排序。上机前可先用合成样本验证单位和判断分支。
