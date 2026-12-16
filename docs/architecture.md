@@ -154,3 +154,31 @@
 - 完整 `triton-op-generator` Phase 0-7 插件只支持本地执行，且要求 `cannbot.root`、`kernel.target_path` 和现有 NPU kernel；独立 AscendC 算子工程可通过 cannbot 编排器运行，但最终仍需在 vLLM-Ascend 中端到端复测。
 - kg-tools 的实验性推理引擎不替代本项目的协调器；当前仅作为专家 agent 的可选只读检索来源。
 - 报告中的原因说明是协调器输出的英文原文，未做本地化。
+
+## 12. 更新分级与验证排队（规划层）
+
+`update_tiers.py` 是一个纯规划模块：不读文件、不起进程、不碰设备。它回答两个问题。
+
+**这次改动属于哪一档、需要哪一道验证门禁**（`classify_update`）：
+
+| 档位 | 改动种类 | 名义刷新耗时 | 验证门禁 |
+|---|---|---|---|
+| `tier-1` | `config`（服务参数、插件选项、环境变量） | 1 s | 逐位一致 `bitwise` |
+| `tier-2` | `source`（源码补丁）、`operator`（算子/内核改动） | 10 s | `bitwise`，精度敏感时 `independent_reference` |
+| `tier-3` | `weights`、`compiled_cache` | 30 s | `bitwise`，精度敏感时 `independent_reference` |
+
+`config` 属于 host/调度/路由类改动，不允许声明为精度敏感，必须保持逐位一致。
+精度敏感的源码、算子或权重改动走独立算子契约参考门禁，而不是与 eager 结果做固定容差比较。
+
+**待验证任务怎么排**（`SJFValidationScheduler`）：按预计耗时最短优先，
+有效优先级为 `max(0, 预计耗时 − 老化速率 × 已等待秒数)`；并列时先比提交时间，再比提交顺序。
+线性老化让长任务最终归零，被饿住的任务按最老优先出队。估计值由调用方提供
+（例如 `time_budget.Budget.expected_cost_s`），调度器自己从不读设备或计时。
+
+边界要说清楚：
+
+- 名义刷新耗时来自 RedRSI-Serve（arXiv:2612.18163）的自述，是规划估算，
+  **不是**本项目的实测值。
+- 本项目目前**没有**热更新：协调器对每个被测候选都重启服务，所以每个计划都记录
+  `requires_service_restart=True`。
+- 协调器尚未接入这个队列；它是给调用方使用的规划原语，接入前不改变任何判定规则。
