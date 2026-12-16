@@ -142,6 +142,7 @@ rsi_ascend/
   cannbot_triton.py    CANNBot 产物核验与最终 Triton 代码安全同步
   agents/            agent 后端：dsh、claude-code、codex、mock
   bench.py server.py accuracy.py profiler.py probe.py   与真实工具对接的适配器（均含 mock 实现）
+  reference_gate.py  独立算子契约参考门禁：CPU 契约参考值 + 逐元素比对（不与 eager 做容差比较）
   executor.py        本地 / SSH 执行器，区分本机分析目录与远端执行目录
   remote_worktree.py 本地源码镜像、远端 worktree、补丁应用与双侧回滚
   remote_operator.py 远端算子编译、打包、隔离安装、验证与卸载

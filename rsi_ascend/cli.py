@@ -320,6 +320,20 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("--bundle", required=True)
     verify.add_argument("--sha256", required=True)
     verify.set_defaults(func=verify_command)
+
+    from .reference_gate import DEFAULT_ABS_TOL, DEFAULT_REL_TOL
+    from .reference_gate import command as reference_command
+    reference = sub.add_parser(
+        "check-operator-reference",
+        help="compare a candidate operator result with the independent CPU contract reference",
+    )
+    reference.add_argument("--case", required=True, type=Path, help="contract case JSON or YAML")
+    reference.add_argument("--result", required=True, type=Path, help="candidate result JSON")
+    reference.add_argument("--out", type=Path, help="also write the report as JSON")
+    reference.add_argument("--abs-tol", type=float, default=DEFAULT_ABS_TOL)
+    reference.add_argument("--rel-tol", type=float, default=DEFAULT_REL_TOL)
+    reference.set_defaults(func=reference_command)
+
     from .worktree import restore_source
     restore = sub.add_parser("restore-decode-source", help="rebuild a saved decode source patch in a fresh local worktree")
     for flag in ("checkout", "base-commit", "patch", "sha256", "out"):

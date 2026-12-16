@@ -182,3 +182,31 @@
 - 本项目目前**没有**热更新：协调器对每个被测候选都重启服务，所以每个计划都记录
   `requires_service_restart=True`。
 - 协调器尚未接入这个队列；它是给调用方使用的规划原语，接入前不改变任何判定规则。
+
+## 13. 独立算子契约参考门禁
+
+聚合指标门挡不住错误算子：Armil（arXiv:2612.11567）报告过“错误棘轮”——错误 kernel 在 3 代内被锁进基线，
+正确修复因为只有 0.96× 被拒，最终验证 loss 恶化 9.1–9.5%。因此 W4A8/W8A8 算子改动的参考值
+应由算子契约独立计算，而不是与 eager 结果做固定容差比较。
+
+`reference_gate.py` 实现了 routed W8A8 expert 这一条契约的 CPU 参考与逐元素比对：
+
+- 输入是 int8 激活（每 token 一个 scale）与 int8 权重（每输出通道一个 scale），乘加用 Python 整数；
+- gate / up 分别投影后做 SwiGLU；hidden 按 token 重新量化到对称 int8（`round`，ties to even，
+  scale 为 `max|hidden| / 127`）；down 反量化后按给定路由概率加权合并；路由决策是输入；
+- 被 mask 的 token 返回全零，且不计入任何专家的 token 数。
+
+不包含：共享专家、router logits、通信、昇腾权重打包、设备舍入/一致性与性能。
+把生产张量映射到这条契约之前，先核对实际服务的量化方案。
+
+```bash
+rsi-ascend check-operator-reference \
+  --case examples/w8a8_reference_case.json \
+  --result candidate.json [--out report.json]
+```
+
+候选结果必须包含 `outputs`（每 token 一行）、`tokens_per_expert`（每专家一个整数）和
+`input_sha256`（对解析后的 case 做规范化 JSON 的 SHA-256）。检查要求形状与计数精确、数值有限、
+并用 `math.isclose`（绝对与相对容差默认 1e-6）逐元素一致；通过时退出码为 0 并给出最大绝对误差，
+失败时退出码为 1 并指出第一处不一致。它不做设备或性能判断，也不改变协调器的判定规则：
+协调器目前不会自动调用它，可以把它配置成 `kernel.correctness_command` 之类的调用方命令。
