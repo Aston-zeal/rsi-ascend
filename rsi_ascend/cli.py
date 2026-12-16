@@ -358,6 +358,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     acceptance_judge.set_defaults(func=acceptance_command)
 
+    from .ascend_kb import CATEGORIES, LEVERS
+    from .ascend_kb import command as ascend_kb_command
+    from .state import PHASES
+    ascend_kb = sub.add_parser(
+        "ascend-kb", help="search the packaged Ascend knowledge references"
+    )
+    ascend_kb_actions = ascend_kb.add_subparsers(dest="ascend_kb_action", required=True)
+    ascend_kb_list = ascend_kb_actions.add_parser("list", help="list every packaged entry")
+    ascend_kb_list.add_argument("--category", choices=CATEGORIES)
+    ascend_kb_list.set_defaults(func=ascend_kb_command)
+    ascend_kb_search = ascend_kb_actions.add_parser("search", help="rank entries for a query")
+    ascend_kb_search.add_argument("query", nargs="?", default="")
+    ascend_kb_search.add_argument("--category", choices=CATEGORIES)
+    ascend_kb_search.add_argument("--phase", choices=PHASES)
+    ascend_kb_search.add_argument("--lever", choices=LEVERS)
+    ascend_kb_search.add_argument("--limit", type=int)
+    ascend_kb_search.set_defaults(func=ascend_kb_command)
+    ascend_kb_show = ascend_kb_actions.add_parser("show", help="print one entry")
+    ascend_kb_show.add_argument("entry_id")
+    ascend_kb_show.set_defaults(func=ascend_kb_command)
+
     from .worktree import restore_source
     restore = sub.add_parser("restore-decode-source", help="rebuild a saved decode source patch in a fresh local worktree")
     for flag in ("checkout", "base-commit", "patch", "sha256", "out"):

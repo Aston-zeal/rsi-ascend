@@ -146,6 +146,8 @@ rsi_ascend/
   external_acceptance.py   RSIBench-Infra 任务契约与 verifier 结果的只读验收（list / judge）
   measurement_protocol.py  AutoTuneBench 风格的预注册配对读数、跨运行 CV 上限与评测面隔离检查
   search_baseline.py       无第三方依赖的确定性 PSO 搜索基线（等预算对比）
+  ascend_kb.py             昇腾知识参考的校验、检索与渲染（算子自进化 / 评测底座 / 官方工具链）
+  knowledge/ascend_kb.json 随包打包的知识包：方法知识 + 来源 + 核验状态
   executor.py        本地 / SSH 执行器，区分本机分析目录与远端执行目录
   remote_worktree.py 本地源码镜像、远端 worktree、补丁应用与双侧回滚
   remote_operator.py 远端算子编译、打包、隔离安装、验证与卸载

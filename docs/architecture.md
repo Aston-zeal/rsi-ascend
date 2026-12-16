@@ -242,3 +242,17 @@ rsi-ascend external-acceptance judge --root <clone> \
 **搜索基线**（`search_baseline.py`）：InferenceBench（arXiv:2607.20468）显示同预算下 agent 会输给简单超参搜索。
 这里提供一个只依赖标准库、按种子可复现的 PSO 基线，支持连续、整数与类别混合的搜索空间，
 `budget` 统计的是目标函数调用次数。要和 agent 会话对比，就用同一份冻结协议和同一个 `budget`。
+
+## 15. 昇腾知识参考
+
+`knowledge/ascend_kb.json` 随包打包 18 条昇腾方法知识：算子层自进化（CAKE、SAGE、EvoKernel、
+ForgeKernel、Kernel-Smith、AscendOptimizer、ATRL、AgenticCANN、Kernaut、xlite-perf-optimizer-bundle）、
+评测底座（CANN Bench、NPUKernelBench、AscendGYM）与官方工具链（CANNBot、msAgent、MindIE-Agent、
+msModeling optix、kg-tools）。`ascend_kb.py` 负责校验、检索与渲染，详见
+[昇腾知识参考](ascend-knowledge.md)。
+
+- **只有方法知识**：不 vendored 任何第三方代码、模型、数据集或 Skill。
+- **所有数字都是来源作者自述**，本项目没有复现；`verification` 记录当天一手核验过什么。
+- 规划 agent 的系统提示词带一份目录，每轮提示词按阶段（阶段无命中时退回已启用杠杆）取前 N 条；
+  `knowledge.ascend.enabled` / `knowledge.ascend.max_entries` 控制是否展示与条数。
+- 参考永远不是测量：是否 KEEP 仍由协调器端到端实测决定。

@@ -1,0 +1,464 @@
+{
+  "schema_version": 1,
+  "updated": "2026-12-16",
+  "note": "Method knowledge only: no third-party code, model, dataset or skill is vendored here. Every number is author-reported by the cited source and was not reproduced on this harness. `verification` says what was checked first-hand on the `updated` date; everything else is survey-derived and unverified.",
+  "entries": [
+    {
+      "id": "cake",
+      "name": "CANNBot-CAKE (CAKE)",
+      "category": "operator-self-evolution",
+      "org": "Huawei",
+      "summary": "CANN-native system for deployable custom operators: adaptive multi-DSL routing, separate Generation and Evolution modes, and reviewed knowledge reuse through CAKE Book plus a Self-Evolving Agent.",
+      "mechanisms": [
+        "adaptive multi-DSL routing",
+        "Generation mode versus Evolution mode",
+        "CAKE Book: reviewed cross-user knowledge reuse",
+        "Self-Evolving Agent edits router, skills and repair templates"
+      ],
+      "use_in_rsi_ascend": "Reference for the KERNEL phase: how a reviewed knowledge book and a generation/evolution split are organized. rsi-ascend delegates through CANNBot and measures end to end; CAKE itself is not installed.",
+      "phases": ["KERNEL"],
+      "levers": ["kernel"],
+      "availability": "paper only; code not verified",
+      "sources": [
+        {"url": "https://arxiv.org/abs/2610.31034", "kind": "paper", "verified": "2026-12-16"}
+      ],
+      "reported_results": [
+        "53 CANN-Bench v1.1 operators on Ascend 950PR: 100% standard set (1060/1060), 98.28% hidden set (4167/4240), mean score 78.63/100, average speedup 1.334x (author-reported)",
+        "EngramGateFusion cut aggregate device time by 46.6% over 20 rounds (author-reported)"
+      ],
+      "limits": [
+        "Author-reported; not reproduced locally",
+        "Measured on standalone operators, not on a vLLM-Ascend service path"
+      ],
+      "verification": "first-hand 2026-12-16 (arXiv abstract)"
+    },
+    {
+      "id": "sage",
+      "name": "SAGE",
+      "category": "operator-self-evolution",
+      "org": "Fudan + USTC + Huawei Xiaoyi (survey); arXiv authors Longxiao Fan et al.",
+      "summary": "Persistent self-improving agent for NPU kernel synthesis with Adoption-Traced Utility (ATU) credit assignment and Utility-Gated Consolidation (UGC) of reusable rules into a bounded resident context.",
+      "mechanisms": [
+        "ATU: adoption-aware credit assignment from adoption records and kernel evaluation outcomes",
+        "UGC: positive utility plus repeated adoption across operators before a rule is consolidated",
+        "bounded resident context for standing rules"
+      ],
+      "use_in_rsi_ascend": "Reference for cross-session memory policy: rsi-ascend's Recipe KB stores what worked, what failed and pitfalls; ATU/UGC suggest adding adoption counts and hardware/version scope before a lesson becomes a standing rule.",
+      "phases": ["KERNEL", "CLOSE"],
+      "levers": ["kernel"],
+      "availability": "paper only; code not verified",
+      "sources": [
+        {"url": "https://arxiv.org/abs/2609.35568", "kind": "paper", "verified": "2026-12-16"}
+      ],
+      "reported_results": [
+        "NPUKernelBench: 95.5% execution rate versus 84.1% for the strongest controlled baseline; 86.9% of solved operators outperform torch_npu (author-reported)",
+        "With GLM-5.3: 43.99x over the torch_npu reference on sparse flash attention (author-reported)"
+      ],
+      "limits": [
+        "Author-reported; one benchmark family",
+        "The resident-context budget is that system's design choice, not an rsi-ascend default"
+      ],
+      "verification": "first-hand 2026-12-16 (arXiv abstract)"
+    },
+    {
+      "id": "evokernel",
+      "name": "EvoKernel",
+      "category": "operator-self-evolution",
+      "org": "Shanghai Jiao Tong University + Shanghai AI Lab (survey)",
+      "summary": "Self-evolving agentic framework for kernel synthesis on data-scarce accelerators: value-driven retrieval with stage-specific Q-values, cross-task memory sharing, and profiling-guided refinement.",
+      "mechanisms": [
+        "value-driven retrieval with stage-specific Q-values",
+        "cross-task memory sharing from simple to complex operators",
+        "cold-start drafting separated from continual refining"
+      ],
+      "use_in_rsi_ascend": "Reference for separating a cold-start draft from continual refinement; rsi-ascend's ENABLEMENT versus FRAMEWORK/KERNEL split plays the same role at the service level.",
+      "phases": ["KERNEL"],
+      "levers": ["kernel"],
+      "availability": "paper only; code not verified",
+      "sources": [
+        {"url": "https://arxiv.org/abs/2603.10846", "kind": "paper", "verified": "2026-12-16"},
+        {"url": "https://evokernel.zhuo.li", "kind": "page", "verified": null}
+      ],
+      "reported_results": [
+        "NPU variant of KernelBench: correctness 11.0% to 83.0%; median 3.60x speedup over initial drafts (author-reported)"
+      ],
+      "limits": ["Author-reported; speedup is relative to the agent's own first draft, not to a tuned baseline"],
+      "verification": "first-hand 2026-12-16 (arXiv abstract)"
+    },
+    {
+      "id": "forgekernel",
+      "name": "ForgeKernel",
+      "category": "operator-self-evolution",
+      "org": "Tsinghua + ModelBest + UCAS + HIT (survey)",
+      "summary": "Kernel generation that accumulates hardware-mechanism knowledge across runs instead of imitating source: it analyses a strong reference's hardware behaviour, distils validated architectural decisions, then seals a validated kernel as the next reference so architecture can be revisited.",
+      "mechanisms": [
+        "hardware-mechanism knowledge instead of source imitation",
+        "a validated kernel becomes the reference for the next run",
+        "architecture agent and coding agent separated (survey)",
+        "hardware mechanisms enter the knowledge base only after independent probe verification (survey)"
+      ],
+      "use_in_rsi_ascend": "Reference for freezing a validated artifact as the next reference, and for keeping a hardware claim behind an independent probe before it enters a knowledge base.",
+      "phases": ["KERNEL"],
+      "levers": ["kernel"],
+      "availability": "paper and public repository",
+      "sources": [
+        {"url": "https://arxiv.org/abs/2611.04998", "kind": "paper", "verified": "2026-12-16"},
+        {"url": "https://github.com/OpenBMB/ForgeKernel", "kind": "repo", "verified": "2026-12-16"}
+      ],
+      "reported_results": [
+        "27 operators and 29 configurations on NVIDIA Hopper and Blackwell: matches or beats the expert reference on 25, geometric mean +10% (author-reported)",
+        "Ascend 910C: beats the per-operator public best on all 8 level-4 CANN-Bench Season 1 operators, geometric mean +25.1%; full-suite submission ranks first on the A3 leaderboard (author-reported)",
+        "As of 2026-10-30, first on all three CANN-Bench 2.0 solution leaderboards (910C, 950DT, 950PR) and the SOL-ExecBench FlashInfer-Bench track (author-reported)"
+      ],
+      "limits": [
+        "The 25/29 and +10% figures are GPU results, not Ascend results",
+        "Leaderboard positions are time-stamped claims"
+      ],
+      "verification": "first-hand 2026-12-16 (arXiv abstract; repository reachable)"
+    },
+    {
+      "id": "kernel-smith",
+      "name": "Kernel-Smith (survey line: KernelSwift 2.0 / Helix)",
+      "category": "operator-self-evolution",
+      "org": "Shanghai AI Lab DeepLink + Ascend BiSheng compiler team (survey)",
+      "summary": "Kernel-Smith is an evaluation-driven evolutionary kernel agent plus an evolution-oriented post-training recipe; its verified scope is Triton on NVIDIA GPUs and Maca on MetaX GPUs. The Ascend-side items (KernelSwift 2.0, Helix as a Triton-Ascend agent with skills and MCP) come from the survey and were not re-verified.",
+      "mechanisms": [
+        "population of executable candidates with an archive of top-performing and diverse programs",
+        "structured execution feedback on compilation, correctness and speedup",
+        "backend-specific evaluation services",
+        "step-centric supervision and RL from long-horizon evolution trajectories"
+      ],
+      "use_in_rsi_ascend": "Reference for archive-based evolutionary search with structured compile/correctness/speedup feedback. Do not assume Ascend coverage from the paper.",
+      "phases": ["KERNEL"],
+      "levers": ["kernel"],
+      "availability": "paper verified; Ascend artefacts unverified",
+      "sources": [
+        {"url": "https://arxiv.org/abs/2603.28342", "kind": "paper", "verified": "2026-12-16"},
+        {"url": "https://gitcode.com/AgenticCompiler/Helix", "kind": "repo", "verified": null}
+      ],
+      "reported_results": [
+        "Kernel-Smith-235B-RL: best average speedup ratio on KernelBench with the NVIDIA Triton backend; Kernel-Smith-MACA-30B on MetaX (author-reported)"
+      ],
+      "limits": [
+        "The paper covers NVIDIA and MetaX, not Ascend",
+        "The Helix repository page returned HTTP 403 on 2026-12-16; treat Helix details as unverified"
+      ],
+      "verification": "first-hand 2026-12-16 (arXiv abstract); Helix not verified"
+    },
+    {
+      "id": "ascendoptimizer",
+      "name": "AscendOptimizer",
+      "category": "operator-self-evolution",
+      "org": "Shanghai Jiao Tong University (survey)",
+      "summary": "Episodic agent for AscendC operator optimization: it rewinds strong implementations to build reusable experience, and runs profiling-in-the-loop evolutionary search for host-side tiling and data movement.",
+      "mechanisms": [
+        "rewinding strong implementations to learn which optimizations matter",
+        "profiling-in-the-loop evolutionary search for host-side tiling and data movement",
+        "kernel structure and host-side scheduling improved together"
+      ],
+      "use_in_rsi_ascend": "Reference for AscendC work where host-side tiling and kernel-side pipelining must move together. rsi-ascend's kernel commands stay project-level (build, correctness, benchmark) and must never start a server.",
+      "phases": ["KERNEL"],
+      "levers": ["kernel"],
+      "availability": "paper only; code not verified",
+      "sources": [
+        {"url": "https://arxiv.org/abs/2603.23566", "kind": "paper", "verified": "2026-12-16"}
+      ],
+      "reported_results": [
+        "101 real AscendC operators: 1.21x geometric-mean speedup over the open-source baseline; 53.47% of operators faster than their references (author-reported)",
+        "At the same per-operator evaluation budget it outperforms Best-of-N sampling and OpenEvolve (author-reported)"
+      ],
+      "limits": ["Author-reported; standalone operators, not a service path"],
+      "verification": "first-hand 2026-12-16 (arXiv abstract)"
+    },
+    {
+      "id": "atrl",
+      "name": "ATRL (Ascend Triton Reinforcement Learning)",
+      "category": "operator-self-evolution",
+      "org": "Huawei (survey)",
+      "summary": "Post-training method that refines GRPO into a compaction-aware, segment-level objective for long-horizon Ascend Triton kernel generation, with a lightweight agent harness (cascaded compilation, correctness and profiling feedback) and an Ascend-specific knowledge base.",
+      "mechanisms": [
+        "compaction-aware segment-level objective for long-horizon generation",
+        "cascaded compilation, correctness and profiling feedback harness",
+        "Ascend-specific knowledge base injected during agentic RL"
+      ],
+      "use_in_rsi_ascend": "Reference for the harness shape (compile, then correctness, then profiling) and for injecting platform knowledge into an agent loop. It offers no figures to plan with.",
+      "phases": ["KERNEL"],
+      "levers": ["kernel"],
+      "availability": "paper only; code not verified",
+      "sources": [
+        {"url": "https://arxiv.org/abs/2610.23950", "kind": "paper", "verified": "2026-12-16"}
+      ],
+      "reported_results": [
+        "On NPUKernelBench and KernelBench, both on Ascend hardware, ATRL surpasses baselines including GRPO in correctness and speedup (author-reported; the abstract gives no figures)"
+      ],
+      "limits": ["No concrete numbers in the abstract", "A training-side method, not a drop-in tuning tool"],
+      "verification": "first-hand 2026-12-16 (arXiv abstract)"
+    },
+    {
+      "id": "agenticcann",
+      "name": "AgenticCANN",
+      "category": "operator-self-evolution",
+      "org": "City University of Hong Kong + Hong Kong Yuwin (survey)",
+      "summary": "Knowledge-augmented agentic evolution for Ascend C operator synthesis: knowledge-orchestrated generation across the development lifecycle plus stage-adaptive evolution that switches between high-exploration discovery and high-convergence tuning.",
+      "mechanisms": [
+        "multi-level domain knowledge delivered per lifecycle stage",
+        "stage-adaptive interaction modes: exploration versus convergence",
+        "knowledge injection aimed at the feasibility bottleneck first"
+      ],
+      "use_in_rsi_ascend": "Reference for stage-differentiated knowledge injection: fix feasibility before tuning performance, and keep injected context small.",
+      "phases": ["KERNEL"],
+      "levers": ["kernel"],
+      "availability": "paper only; code not verified",
+      "sources": [
+        {"url": "https://arxiv.org/abs/2607.26661", "kind": "paper", "verified": "2026-12-16"}
+      ],
+      "reported_results": [
+        "Ascend 910B, six operators across five pattern categories: 90-100% feasibility on elementwise and normalization, 56% on fusion; up to 6.65x on 1B Pangu inference kernels (author-reported)",
+        "Knowledge injection raises elementwise feasibility from 57% to 86% (author-reported)"
+      ],
+      "limits": ["Only six operators", "Author-reported"],
+      "verification": "first-hand 2026-12-16 (arXiv abstract)"
+    },
+    {
+      "id": "kernaut",
+      "name": "Kernaut",
+      "category": "operator-self-evolution",
+      "org": "Shanghai Innovation Institute x Recursive Zhihuo (survey)",
+      "summary": "Real-device closed loop with micro-architecture knowledge fragments, described in conference reports only.",
+      "mechanisms": ["real-device closed loop (press description)", "micro-architecture knowledge fragments (press description)"],
+      "use_in_rsi_ascend": "Unverified pointer only: no paper and no repository were found, so nothing from it may enter a plan as evidence.",
+      "phases": ["KERNEL"],
+      "levers": ["kernel"],
+      "availability": "none found (no paper, no repository)",
+      "sources": [],
+      "reported_results": [
+        "Conference reports: topped CANNBench A3 in 2026-08 with a 2.21x geometric mean over 53 operators; two optimizations merged into SGLang and vLLM (press-only, unverified)"
+      ],
+      "limits": ["No primary source", "Do not cite its numbers in a session"],
+      "verification": "not verified; press reports only"
+    },
+    {
+      "id": "xlite-perf-optimizer-bundle",
+      "name": "xlite-perf-optimizer-bundle (openEuler witty-agents)",
+      "category": "operator-self-evolution",
+      "org": "openEuler witty-agents",
+      "summary": "Agent bundle for xlite, the Ascend inference operator library reached through vllm-ascend: it reads source, analyses profiling, estimates complexity, writes AscendC operators, compiles, tests, emits a performance report and reverts on regression, one atomic change at a time.",
+      "mechanisms": [
+        "atomic one-change-at-a-time loop with automatic revert",
+        "profiling-driven bottleneck identification and a prioritized plan",
+        "per-round HTML performance report for human acceptance"
+      ],
+      "use_in_rsi_ascend": "Reference for the atomic-change loop with automatic revert, which matches the KEEP/STACK/REVERT discipline. xlite is reached through vllm-ascend, so any change still needs the coordinator's end-to-end measurement.",
+      "phases": ["KERNEL"],
+      "levers": ["kernel", "source_patch"],
+      "availability": "open bundle (AtomGit); blog verified",
+      "sources": [
+        {"url": "https://www.openeuler.org/zh/blog/20260821-openEuler%20Witty-xlite/20260821-openEuler%20Witty-xlite", "kind": "blog", "verified": "2026-12-16"},
+        {"url": "https://atomgit.com/openeuler/witty-agents/tree/master/xlite-perf-optimizer-bundle", "kind": "repo", "verified": null}
+      ],
+      "reported_results": [
+        "512/512 in/out on Qwen3.5-27B with one 910B: TTFT 84.8% faster than baseline (author-reported; the blog states this is not a strict benchmark)"
+      ],
+      "limits": [
+        "The blog explicitly says this is not a rigorous benchmark",
+        "Convergence on hard points depended on the backing model (they switched to Kimi K3)",
+        "The survey's 512/150 -77% figure was not found in the blog text fetched on 2026-12-16"
+      ],
+      "verification": "first-hand 2026-12-16 (openEuler blog)"
+    },
+    {
+      "id": "cann-bench",
+      "name": "CANN Bench",
+      "category": "evaluation-base",
+      "org": "Huawei / CANN community",
+      "summary": "Open benchmark for AI-generated operator code on Ascend NPU: 53 operators and 1060 test cases in four difficulty tiers across FP16, BF16, FP32 and INT8, scored on compilation, functional correctness and performance, graded against out-of-the-box PyTorch-on-Ascend and an analytical per-case Hardware-Anchored Performance limit, with a harness designed to resist reward hacking.",
+      "mechanisms": [
+        "three-dimensional weighted score: compilation, correctness, performance",
+        "performance graded against a PyTorch-on-Ascend baseline and an analytical HAP limit",
+        "anti-reward-hacking harness",
+        "versioned inside the official CANN repository"
+      ],
+      "use_in_rsi_ascend": "External yardstick for operator-level work: compare a kernel candidate against a published case set instead of an ad-hoc smoke shape. rsi-ascend's kernel commands must still use the project's own real cases and tolerances.",
+      "phases": ["KERNEL"],
+      "levers": ["kernel"],
+      "availability": "open benchmark (repository referenced by the CANNBot README; not opened here)",
+      "sources": [
+        {"url": "https://arxiv.org/abs/2607.20518", "kind": "paper", "verified": "2026-12-16"},
+        {"url": "https://gitcode.com/cann/cann-bench", "kind": "repo", "verified": null},
+        {"url": "https://cannbench.com", "kind": "platform", "verified": null}
+      ],
+      "reported_results": [
+        "Season 1 figures (756 registered users, 30229 submissions, case pass rate above 99%, best A3 1.835x) come from the survey and were not re-verified on 2026-12-16"
+      ],
+      "limits": ["Operator-level yardstick; it does not measure a service path"],
+      "verification": "first-hand 2026-12-16 (arXiv abstract); platform figures unverified"
+    },
+    {
+      "id": "npukernelbench",
+      "name": "NPUKernelBench (AscendKernelGen)",
+      "category": "evaluation-base",
+      "org": "ICT CAS and collaborators (survey)",
+      "summary": "Benchmark for NPU kernel generation across complexity levels, assessing compilation, correctness and performance, introduced together with AscendKernelGen (Ascend-CoT dataset, KernelGen-LM trained with supervised fine-tuning and execution-feedback RL).",
+      "mechanisms": [
+        "complexity-leveled kernel generation benchmark",
+        "execution-feedback reinforcement learning",
+        "Ascend-CoT chain-of-thought dataset from real kernel implementations"
+      ],
+      "use_in_rsi_ascend": "Second external yardstick, useful when a candidate is a generated kernel rather than an optimization of an existing one.",
+      "phases": ["KERNEL"],
+      "levers": ["kernel"],
+      "availability": "paper and public repository",
+      "sources": [
+        {"url": "https://arxiv.org/abs/2601.07160", "kind": "paper", "verified": "2026-12-16"},
+        {"url": "https://github.com/weich97/NPUKernelBench", "kind": "repo", "verified": "2026-12-16"},
+        {"url": "https://huggingface.co/AscendKernelGen", "kind": "model", "verified": null}
+      ],
+      "reported_results": [
+        "Complex Level-2 compile success 0% to 95.5% (Pass@10); functional correctness 64.3% (author-reported)"
+      ],
+      "limits": ["Paper licence CC BY-NC-SA 4.0", "A generation benchmark, not an optimization benchmark"],
+      "verification": "first-hand 2026-12-16 (arXiv abstract; repository reachable)"
+    },
+    {
+      "id": "ascendgym",
+      "name": "AscendGYM",
+      "category": "evaluation-base",
+      "org": "SLAI AI Training Platform Team",
+      "summary": "Cost-aware kernel optimization benchmark: 48 kernels over three difficulty levels with dtypes and shapes collected from real training and inference workloads, model and model-harness evaluation modes, a built-in harness with search orchestration and experience accumulation, and a Speedup-Token Score for gains relative to token cost.",
+      "mechanisms": [
+        "real-workload dtypes and shapes per kernel",
+        "model evaluation and model-harness evaluation modes",
+        "built-in harness with search orchestration and experience accumulation",
+        "Speedup-Token Score (STS): gain relative to token cost"
+      ],
+      "use_in_rsi_ascend": "Closest external analogue to the KERNEL phase: optimizing an existing kernel under real workload shapes with a cost-aware score. Use it to sanity-check whether a kernel head is worth its budget.",
+      "phases": ["KERNEL"],
+      "levers": ["kernel"],
+      "availability": "paper and public repository",
+      "sources": [
+        {"url": "https://arxiv.org/abs/2611.17621", "kind": "paper", "verified": "2026-12-16"},
+        {"url": "https://github.com/SLAI-AITP/AscendGYM", "kind": "repo", "verified": null}
+      ],
+      "reported_results": ["48 kernels and the STS metric are the abstract's design claims; it reports no headline speedup"],
+      "limits": ["Cost-aware score depends on the harness's own token accounting"],
+      "verification": "first-hand 2026-12-16 (arXiv abstract)"
+    },
+    {
+      "id": "cannbot",
+      "name": "CANNBot",
+      "category": "official-toolchain",
+      "org": "CANN community (Huawei)",
+      "summary": "Infra agent layer for CANN: agent workflows for AscendC, PyPTO, TileLang and Triton operator development, model migration and inference optimization. Official plugins include ops-perf-optimize (five-stage AscendC tuning), triton-op-generator (Phase 0-7 direct execution, knowledge cards from cannbot-knowledge), model-infer-optimize (migration, accuracy alignment, inference performance), torch-compile, hccl-op-generator and the catlass, tilelang and pypto orchestrators.",
+      "mechanisms": [
+        "plugin, harness and scenario orchestration",
+        "ops-perf-optimize: baseline, preprocessing, diagnosis, implementation, post-processing",
+        "triton-op-generator: Phase 0-7 direct execution with knowledge cards",
+        "model-infer-optimize: profiling-driven inference optimization"
+      ],
+      "use_in_rsi_ascend": "Already integrated: cannbot.root and cannbot.skills_root with cannbot.kernel_backend selecting ops-perf-optimize, triton-op-generator or agent (see docs/cannbot-integration.md). A backend's reported speedup stays a hypothesis until the coordinator's end-to-end measurement.",
+      "phases": ["KERNEL", "FRAMEWORK"],
+      "levers": ["kernel", "source_patch"],
+      "availability": "open (GitCode cann/cannbot; npm @cannbot-plugin/cannbot)",
+      "sources": [
+        {"url": "https://gitcode.com/cann/cannbot", "kind": "repo", "verified": "2026-12-16"}
+      ],
+      "reported_results": [],
+      "limits": ["Real backends are not yet validated on an Ascend host in this harness (docs/cannbot-integration.md)"],
+      "verification": "first-hand 2026-12-16 (repository README)"
+    },
+    {
+      "id": "msagent",
+      "name": "msAgent (MindStudio Agent, mindstudio-agent)",
+      "category": "official-toolchain",
+      "org": "Huawei",
+      "summary": "Agent workbench for Ascend development, debugging and tuning. Domain agents: Profiler (profiling, slow cards and nodes, MFU, communication bottlenecks, operator hotspots), Accuracy, Quantizer (msModelSlim), Modeling (simulation), Operator, Minos (docs and code review) and SpecTrainer. It ships reusable Skills and can be attached to Trae, Claude and Codex.",
+      "mechanisms": [
+        "domain agents over a shared CLI, provider, MCP and Skill layer",
+        "profiling analysis: slow cards, slow nodes, MFU, communication, operator hotspots",
+        "reusable Skills that external coding agents can mount"
+      ],
+      "use_in_rsi_ascend": "Already integrated as supplementary skills (msagent.skills_root; defaults ops-performance-tuning and msot-msopprof-operator-profiler). It never replaces the coordinator's measurement; MFU, sanitizer and debug skills stay opt-in.",
+      "phases": ["PRELUDE", "KERNEL"],
+      "levers": ["kernel", "config"],
+      "availability": "open (PyPI mindstudio-agent 26.2.1; GitCode Ascend/msagent)",
+      "sources": [
+        {"url": "https://pypi.org/project/mindstudio-agent/", "kind": "package", "verified": "2026-12-16"},
+        {"url": "https://gitcode.com/Ascend/msagent", "kind": "repo", "verified": null}
+      ],
+      "reported_results": ["PyPI release 26.2.1 dated 2026-11-25, Python >= 3.11 (package page)"],
+      "limits": [
+        "It can execute shell commands and load third-party MCP servers and Skills: trusted environments only",
+        "Requires Python >= 3.11"
+      ],
+      "verification": "first-hand 2026-12-16 (PyPI project page)"
+    },
+    {
+      "id": "mindie-agent",
+      "name": "MindIE-Agent",
+      "category": "official-toolchain",
+      "org": "Huawei Ascend",
+      "summary": "Agent-native AI infrastructure platform for Ascend, described by its own README as an open RSI engine. It ships 535 four-tier graded knowledge units (L1 hardware and software axioms, L2 troubleshooting SOPs, L3 engineering workflows, L4 verified optimization patterns) backed by 117 empirical evidence records across nine Ascend domains, matched locally by silicon SKU and CANN version.",
+      "mechanisms": [
+        "four-tier graded knowledge units with evidence records",
+        "local matching by silicon SKU and CANN version",
+        "eight native coding-host integrations"
+      ],
+      "use_in_rsi_ascend": "Baseline to compare against, not a competitor: its L1-L4 grading and SKU/CANN-scoped matching are a concrete model for scoping Recipe KB entries. rsi-ascend does not install it.",
+      "phases": ["PRELUDE", "FRAMEWORK", "KERNEL"],
+      "levers": ["config", "kernel"],
+      "availability": "open (GitCode Ascend/MindIE-Agent; MulanPSL-2.0)",
+      "sources": [
+        {"url": "https://gitcode.com/Ascend/MindIE-Agent", "kind": "repo", "verified": "2026-12-16"}
+      ],
+      "reported_results": [
+        "Release v0.2.0, MulanPSL-2.0, Python >= 3.11, Ascend A2/A3/A5 (910B, 910C, 950DT) per repository badges (verified 2026-12-16)"
+      ],
+      "limits": [
+        "Survey-only extras (HostQueue device lease, mindie sim CPU simulation, in-place read-only msprof profiling, mindie-optimize skill) were not re-verified on 2026-12-16",
+        "MindIE-Agent v0.1.0 quantization gains were officially paused as an acceptance basis (survey)"
+      ],
+      "verification": "first-hand 2026-12-16 (repository README and badges)"
+    },
+    {
+      "id": "msmodeling-optix",
+      "name": "msModeling optix (service auto-tuning)",
+      "category": "official-toolchain",
+      "org": "Huawei (MindStudio / CANN)",
+      "summary": "Service-level startup-parameter and PD-ratio search distributed with MindStudio and CANN: a PSO mode with early rejection and XGBoost simulation, plus an Agent mode where an AI agent proposes candidates that the tool validates and measures.",
+      "mechanisms": [
+        "PSO search with early rejection",
+        "XGBoost simulation of candidate configurations",
+        "Agent mode: candidates proposed by an AI agent and validated by the tool"
+      ],
+      "use_in_rsi_ascend": "Baseline for the serving-parameter plane: explore_config intents and the PSO search baseline play the same role here. optix is closed, so it can only be compared, not imported.",
+      "phases": ["FRAMEWORK"],
+      "levers": ["config"],
+      "availability": "closed (distributed with MindStudio and CANN)",
+      "sources": [],
+      "reported_results": [],
+      "limits": [
+        "Not re-verified on 2026-12-16; all details come from the survey",
+        "Whether its Agent mode persists experience across rounds is unknown (survey)"
+      ],
+      "verification": "not verified; survey-derived"
+    },
+    {
+      "id": "kg-tools",
+      "name": "kg-tools (ascend-kg)",
+      "category": "official-toolchain",
+      "org": "agent0 (GitCode)",
+      "summary": "Read-only Ascend knowledge retrieval for API parameters, error codes, source locations and prior experience.",
+      "mechanisms": ["read-only /search and /source retrieval", "node IDs and sources kept for review"],
+      "use_in_rsi_ascend": "Already integrated as an optional, default-off channel: only /search and /source, citations keep node IDs, no auto-update, no remote execution, key read from a named environment variable.",
+      "phases": ["PRELUDE", "FRAMEWORK", "KERNEL"],
+      "levers": ["config", "kernel", "source_patch"],
+      "availability": "open (GitCode agent0/kg-tools); not re-verified",
+      "sources": [
+        {"url": "https://gitcode.com/agent0/kg-tools", "kind": "repo", "verified": null}
+      ],
+      "reported_results": [],
+      "limits": ["Online retrieval is opt-in and needs its own verification (docs/cannbot-integration.md)"],
+      "verification": "not verified; survey-derived"
+    }
+  ]
+}

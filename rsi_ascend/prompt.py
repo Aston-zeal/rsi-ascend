@@ -44,11 +44,24 @@ def load_prompt(name: str) -> str:
     return (PROMPTS_DIR / name).read_text(encoding="utf-8")
 
 
+def _ascend_references_enabled(cfg: Config) -> bool:
+    return bool(cfg.get("knowledge.ascend.enabled", True))
+
+
+def _ascend_max_entries(cfg: Config) -> int:
+    limit = cfg.get("knowledge.ascend.max_entries", 4)
+    return limit if type(limit) is int and limit > 0 else 4
+
+
 def system_prompt(cfg: Config) -> str:
     """The planner's fixed instructions: the orchestration contract plus the lever catalogue."""
     text = load_prompt("orchestration.md")
     if cfg.get("prompts.include_levers", True):
         text = text.rstrip() + "\n\n---\n\n" + load_prompt("levers_ascend.md")
+    if _ascend_references_enabled(cfg):
+        from .ascend_kb import catalogue
+
+        text = text.rstrip() + "\n\n---\n\n" + catalogue()
     return text
 
 
@@ -174,6 +187,21 @@ def build_prompt(state: SessionState, cfg: Config, budget: Budget, inbox: list[d
             "compare verification time per round divided by emitted tokens per round. State which "
             "required evidence is missing. For TTFT, separate prefill queue, compute and transfer."))
     parts.append(_section("Knowledge base", _kb_section(state)))
+    if _ascend_references_enabled(cfg):
+        from .ascend_kb import turn_section
+
+        references = turn_section(
+            phase=state.phase,
+            levers=tuple(name for name, on in levers.items() if on),
+            limit=_ascend_max_entries(cfg),
+        )
+        if references:
+            parts.append(
+                _section(
+                    "Ascend knowledge references (author-reported, not measured here)",
+                    references,
+                )
+            )
     parts.append(_section("Planner notes", state.memory.get("notes") or "(none)"))
     parts.append(_section("Recent attempts", _attempts_table(state)))
     parts.append(_section("Observations since your last turn", inbox or "(none)"))

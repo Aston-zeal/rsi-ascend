@@ -229,6 +229,11 @@ DEFAULTS: dict[str, Any] = {
         "api_key_env": "ASCEND_KG_API_KEY",  # variable name only; the value is never read by the coordinator
     },
     "kb": {"path": None, "warm_start": True, "min_confidence": 0.85},  # default path: <work_dir>/recipe_kb.sqlite3
+    "knowledge": {
+        # Packaged Ascend references (operator self-evolution, evaluation bases, official toolchain).
+        # They are method knowledge with sources; they never replace a coordinator measurement.
+        "ascend": {"enabled": True, "max_entries": 4},
+    },
     "phases": {
         "shares_pct": {"prelude": 5, "framework": 45, "kernel": 35, "sweep": 5, "close": 5},
         "min_cycle_remainder_minutes": None,  # None: min(3 h, 15% of the budget)
