@@ -334,6 +334,30 @@ def build_parser() -> argparse.ArgumentParser:
     reference.add_argument("--rel-tol", type=float, default=DEFAULT_REL_TOL)
     reference.set_defaults(func=reference_command)
 
+    from .external_acceptance import command as acceptance_command
+    acceptance = sub.add_parser(
+        "external-acceptance",
+        help="read RSIBench-Infra task contracts and judge retained verifier rewards",
+    )
+    acceptance_actions = acceptance.add_subparsers(dest="acceptance_action", required=True)
+    acceptance_list = acceptance_actions.add_parser(
+        "list", help="list task contracts in a local RSIBench-Infra clone"
+    )
+    acceptance_list.add_argument("--root", required=True, type=Path, help="local clone of the suite")
+    acceptance_list.set_defaults(func=acceptance_command)
+    acceptance_judge = acceptance_actions.add_parser("judge", help="judge one verifier reward.json")
+    acceptance_judge.add_argument("--root", required=True, type=Path)
+    acceptance_judge.add_argument("--task", required=True, help="e.g. rsibench/infer-qwen3p8-27b")
+    acceptance_judge.add_argument(
+        "--result", required=True, type=Path,
+        help="reward.json, or a directory containing exactly one",
+    )
+    acceptance_judge.add_argument(
+        "--compliance", choices=("passed", "failed", "missing"),
+        help="explicit compliance judgment for this result",
+    )
+    acceptance_judge.set_defaults(func=acceptance_command)
+
     from .worktree import restore_source
     restore = sub.add_parser("restore-decode-source", help="rebuild a saved decode source patch in a fresh local worktree")
     for flag in ("checkout", "base-commit", "patch", "sha256", "out"):

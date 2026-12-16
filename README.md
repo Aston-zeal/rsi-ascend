@@ -143,6 +143,9 @@ rsi_ascend/
   agents/            agent 后端：dsh、claude-code、codex、mock
   bench.py server.py accuracy.py profiler.py probe.py   与真实工具对接的适配器（均含 mock 实现）
   reference_gate.py  独立算子契约参考门禁：CPU 契约参考值 + 逐元素比对（不与 eager 做容差比较）
+  external_acceptance.py   RSIBench-Infra 任务契约与 verifier 结果的只读验收（list / judge）
+  measurement_protocol.py  AutoTuneBench 风格的预注册配对读数、跨运行 CV 上限与评测面隔离检查
+  search_baseline.py       无第三方依赖的确定性 PSO 搜索基线（等预算对比）
   executor.py        本地 / SSH 执行器，区分本机分析目录与远端执行目录
   remote_worktree.py 本地源码镜像、远端 worktree、补丁应用与双侧回滚
   remote_operator.py 远端算子编译、打包、隔离安装、验证与卸载

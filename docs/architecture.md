@@ -210,3 +210,35 @@ rsi-ascend check-operator-reference \
 并用 `math.isclose`（绝对与相对容差默认 1e-6）逐元素一致；通过时退出码为 0 并给出最大绝对误差，
 失败时退出码为 1 并指出第一处不一致。它不做设备或性能判断，也不改变协调器的判定规则：
 协调器目前不会自动调用它，可以把它配置成 `kernel.correctness_command` 之类的调用方命令。
+
+## 14. 外部验收、测量协议与搜索基线
+
+这一节的三块都是纯 CPU 模块：不起服务、不读设备、不联网，也不会把任何结果变成会话的 KEEP。
+
+**外部验收**（`external_acceptance.py`）：只读适配 [RSIBench-Infra](https://github.com/GenSI-THUAIR/RSIBench-Infra)。
+它读取本地克隆里 `tasks/<task>/task.yaml` 的任务身份、硬件声明与标定基线，并按套件自己的规则判定
+保留的 `reward.json`：
+
+```bash
+rsi-ascend external-acceptance list --root <clone>
+rsi-ascend external-acceptance judge --root <clone> \
+  --task rsibench/<task> --result <reward.json> [--compliance passed|failed|missing]
+```
+
+- `PASS` 需要：reward 有限且为正、没有 hard failure、正确性/精度/部署没有被判失败、
+  合规判定显式通过、`sol_score` 有效且为正；
+- 门禁失败时 `performance_score` 可以为正而 `reward`、`sol_score` 为 0，这种情况判 `FAIL`；
+- 合规判定缺失或未配置、reward 缺失、`sol_score` 未定义，一律 `INCONCLUSIVE`，不算通过。
+
+任务执行仍然走套件自己的 Harbor/Modal 流程；读取 `task.yaml` 需要 PyYAML，缺失时由加载器报错。
+
+**测量协议**（`measurement_protocol.py`）：按 AutoTuneBench（arXiv:2609.18123）的纪律约束读数——
+预注册协议摘要（规范化 JSON 的 SHA-256）、基线与候选使用同一组配对种子、
+跨运行变异系数不超过调用方冻结的 `max_cv`、评测路径不得落在 agent 可写面之内。
+`assess_readings` 的 `PASS` 只表示“这次测量在协议下有效”，与候选是否真的更快无关；
+缺失读数或噪声超限是 `INCONCLUSIVE`，重复、未配对或协议漂移的读数是 `FAIL`。
+模块里不写死任何数值门槛。
+
+**搜索基线**（`search_baseline.py`）：InferenceBench（arXiv:2607.20468）显示同预算下 agent 会输给简单超参搜索。
+这里提供一个只依赖标准库、按种子可复现的 PSO 基线，支持连续、整数与类别混合的搜索空间，
+`budget` 统计的是目标函数调用次数。要和 agent 会话对比，就用同一份冻结协议和同一个 `budget`。
