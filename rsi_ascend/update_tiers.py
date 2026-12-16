@@ -14,9 +14,10 @@ cheap and honest:
 This module is a pure planner. It performs no I/O, starts no process and touches
 no device. ``NOMINAL_REFRESH_S`` holds the tier budgets reported by RedRSI-Serve
 (arXiv:2612.18163); they are planning estimates, not measured rsi-ascend
-latencies. rsi-ascend does not implement hot swapping today: the coordinator
-restarts the service for every measured candidate, and every plan therefore
-records ``requires_service_restart=True``.
+latencies. ``requires_service_restart=True`` records the cold-path default:
+the coordinator restarts the service unless ``rsi_ascend.hot_reload`` finds a
+resident service that declares the capability for this change (see
+``docs/hot-reload.md``).
 """
 
 from __future__ import annotations

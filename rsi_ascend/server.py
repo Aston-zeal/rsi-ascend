@@ -154,6 +154,17 @@ class VllmServerLauncher(ServerLauncher):
         health_path = "/" + str(self.cfg.get("server.health_path", "/health")).lstrip("/")
         health_url = f"http://{host}:{port}{health_path}"
         command, env = render_serve_command(self.cfg, stack_config)
+        if self.cfg.get("hot_reload.enabled", False):
+            token_env = str(self.cfg.get("hot_reload.token_env", "RSI_HOTSWAP_TOKEN"))
+            token = os.environ.get(token_env)
+            if token:
+                env[token_env] = token
+            endpoint_file = self.cfg.get("hot_reload.endpoint_file")
+            if endpoint_file:
+                env["RSI_HOTSWAP_ENDPOINT_FILE"] = str(endpoint_file)
+            modules = self.cfg.get("hot_reload.modules") or []
+            if modules:
+                env["RSI_HOTSWAP_MODULES"] = ",".join(str(name) for name in modules)
         log_path = f"{log_dir}/server-{stack_fp}.log"
         marker = self.cfg.get("server.ready_log_marker")
         try:

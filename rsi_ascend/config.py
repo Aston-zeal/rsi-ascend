@@ -234,6 +234,16 @@ DEFAULTS: dict[str, Any] = {
         # They are method knowledge with sources; they never replace a coordinator measurement.
         "ascend": {"enabled": True, "max_entries": 4},
     },
+    "hot_reload": {
+        # Resident service with tiered hot updates (docs/hot-reload.md). Off by default: it needs the
+        # in-process control service and engine-side capability registration on the execution host.
+        "enabled": False,
+        "endpoint_file": None,  # path on the execution host that the control service writes
+        "token_env": "RSI_HOTSWAP_TOKEN",
+        "modules": [],  # dotted modules that tier-2 may replace
+        "rebuild_graphs": True,
+        "timeout_s": 120.0,
+    },
     "phases": {
         "shares_pct": {"prelude": 5, "framework": 45, "kernel": 35, "sweep": 5, "close": 5},
         "min_cycle_remainder_minutes": None,  # None: min(3 h, 15% of the budget)

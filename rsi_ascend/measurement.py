@@ -7,6 +7,7 @@ and accuracy gates, and only then decides whether a candidate stays.
 
 from __future__ import annotations
 
+import copy
 import math
 import json
 import re
@@ -19,6 +20,7 @@ from typing import Any
 
 from .config import Config
 from .executor import ExecError, Executor
+from .hot_reload import ChangePlan, HotReloadError, HotReloadSession
 from .state import KEEP, REVERT, STACK, MeasurementRecord
 from .util import fingerprint, write_json_atomic
 
@@ -362,6 +364,46 @@ class Measurer:
         from .evidence import LogCollector
 
         self.logs = LogCollector(cfg, executor)
+        self.hot_reload: HotReloadSession | None = (
+            HotReloadSession(cfg, executor) if cfg.get("hot_reload.enabled", False) else None
+        )
+        self._resident_handle: Any | None = None
+        self._resident_config: dict[str, Any] | None = None
+
+    # ----- resident service ---------------------------------------------------------------
+    def _drop_resident(self) -> None:
+        handle, self._resident_handle, self._resident_config = self._resident_handle, None, None
+        if handle is not None:
+            try:
+                handle.stop()
+            except Exception:  # noqa: BLE001 - stopping must never mask the measurement
+                pass
+
+    def _acquire(self, stack_config: dict[str, Any], out_dir: str) -> tuple[Any, dict[str, Any] | None]:
+        """Return the service for ``stack_config`` and how it was obtained."""
+        if self.hot_reload is None:
+            return self.launcher.start(stack_config, log_dir=out_dir), None
+        resident_root = ((self._resident_config or {}).get("env") or {}).get("PYTHONPATH")
+        candidate_root = (stack_config.get("env") or {}).get("PYTHONPATH")
+        try:
+            plan = self.hot_reload.plan(
+                self._resident_config, stack_config,
+                resident_root=resident_root, candidate_root=candidate_root,
+            )
+        except HotReloadError as exc:
+            plan = ChangePlan("cold", reason=f"hot-update planning failed: {exc}")
+        if plan.kind != "cold" and self._resident_handle is not None:
+            try:
+                activation = self.hot_reload.apply(plan)
+            except HotReloadError as exc:
+                plan = ChangePlan("cold", reason=f"hot update failed: {exc}")
+            else:
+                self._resident_config = copy.deepcopy(stack_config)
+                return self._resident_handle, activation.as_dict()
+        self._drop_resident()
+        handle = self.launcher.start(stack_config, log_dir=out_dir)
+        self._resident_handle, self._resident_config = handle, copy.deepcopy(stack_config)
+        return handle, {"kind": "cold", "reason": plan.reason}
 
     def _with_qps_per_card(self, metrics: BenchMetrics) -> BenchMetrics:
         """Derive service throughput per card only from the explicit PD card count."""
@@ -433,10 +475,12 @@ class Measurer:
         started = time.time()
         record = MeasurementRecord(label=label, stack_fingerprint=fp, median={}, slo_ok=None, accuracy=None)
         try:
-            handle = self.launcher.start(stack_config, log_dir=out_dir)
+            handle, activation = self._acquire(stack_config, out_dir)
+            record.hot_reload = activation
             if self.log and handle.details:
                 self.log("warmup_complete", label=label, details=handle.details)
         except ServerLaunchError as exc:
+            self._drop_resident()
             record.error = f"launch failed: {exc}"
             record.duration_s = time.time() - started
             try:
@@ -499,11 +543,16 @@ class Measurer:
         except (BenchError, AccuracyError) as exc:
             record.error = f"{type(exc).__name__}: {exc}"
         finally:
-            try:
-                handle.stop()
-            except Exception as exc:  # noqa: BLE001 - stopping must never mask the measurement
-                if self.log:
-                    self.log("server_stop_failed", label=label, error=str(exc))
+            if handle is self._resident_handle and not record.error:
+                pass  # the resident service stays up for the next candidate
+            elif handle is self._resident_handle:
+                self._drop_resident()
+            else:
+                try:
+                    handle.stop()
+                except Exception as exc:  # noqa: BLE001 - stopping must never mask the measurement
+                    if self.log:
+                        self.log("server_stop_failed", label=label, error=str(exc))
             try:
                 record.logs = self.logs.collect(local_dir=local_out_dir, primary_log=handle.log_path)
             except RuntimeError as log_exc:

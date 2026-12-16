@@ -41,6 +41,7 @@ class MeasurementRecord:
     error: str | None = None
     logs: dict[str, Any] | None = None  # local log-evidence index from LogCollector
     runtime_digests: dict[str, str] = field(default_factory=dict, kw_only=True)
+    hot_reload: dict[str, Any] | None = None  # how the service for this measurement was obtained
     accuracy_details: dict[str, float] | None = None
 
     def primary(self, metric: str) -> float | None:
