@@ -1,0 +1,8 @@
+# Planner replies for examples/hot_reload/target.offline.yaml, one reply per line.
+# Turn 1 changes a hot-applicable policy key (tier-1, resident service reused).
+{"intents": [{"intent_type": "explore_config", "payload": {"name": "seqs-16", "set_args": {"max-num-seqs": 16}, "reason": "A larger batch should raise decode throughput.", "expected_gain_pct": 3.0}}]}
+# Turn 2 touches a second key the engine refuses at runtime: the service rolls the first key back.
+{"intents": [{"intent_type": "explore_config", "payload": {"name": "seqs-32-eager", "set_args": {"max-num-seqs": 32, "enforce-eager": true}, "reason": "Try a larger batch together with eager execution.", "expected_gain_pct": 2.0}}]}
+# Turn 3 changes the environment, which no running process can accept: cold start.
+{"intents": [{"intent_type": "explore_config", "payload": {"name": "task-queue", "set_env": {"TASK_QUEUE_ENABLE": "2"}, "reason": "Enable the task queue.", "expected_gain_pct": 1.0}}]}
+{"intents": [{"intent_type": "finish", "payload": {"reason": "The offline cycle covered a hot policy change, a refused activation and a cold start."}}]}

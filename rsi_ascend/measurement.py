@@ -567,6 +567,7 @@ class Measurer:
                 slo_ok=record.slo_ok,
                 accuracy=record.accuracy,
                 accuracy_details=record.accuracy_details,
+                hot_reload=record.hot_reload,
                 duration_s=round(record.duration_s, 1),
                 error=record.error,
             )

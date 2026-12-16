@@ -150,6 +150,18 @@ def test_code_replacement_refuses_unsafe_patches(engine, source, message):
     assert service.verify()["generation"] == 0
 
 
+def test_a_module_docstring_is_allowed_in_a_patch(engine):
+    service, _, module, alias = engine
+    service.quiesce()
+    receipt = service.apply({"tier": "tier-2", "patches": [{
+        "module": "rsi_test_engine",
+        "source": '"""Replaced by the coordinator."""\n\ndef scale(x):\n    return x * 7\n',
+    }]})
+    service.resume()
+    assert receipt["functions"] == ["rsi_test_engine.scale", "rsi_test_alias.scale"]
+    assert module.scale(2) == 14 and alias.scale(2) == 14
+
+
 def test_unregistered_module_and_missing_graph_hook_are_refused(engine):
     service, _, _, _ = engine
     service.quiesce()

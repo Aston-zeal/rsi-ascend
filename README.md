@@ -136,6 +136,7 @@ rsi_ascend/
   update_tiers.py    更新分级（tier-1/2/3）、验证门禁与 SJF 验证排队（纯规划，不执行）
   hot_reload.py      常驻服务的热更新规划与应用（tier-1/2/3、校验、回滚、隔离）
   hotswap.py         被服务进程内的热更新控制服务（能力由引擎集成注册）
+  hotswap_engine.py  被服务进程内的命令驱动 bootstrap（能力文档 → 钩子命令）
   hotswap_bootstrap/ 放进服务 PYTHONPATH 的 sitecustomize，按环境变量启动控制服务
   recipe_kb.py       Recipe 知识库（SQLite）
   stack.py           当前生效配置的重放：基线配置 + 已接受的变更

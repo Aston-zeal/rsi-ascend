@@ -1,0 +1,23 @@
+{
+  "timeout_s": 30,
+  "identity": {"engine": "fake-engine", "purpose": "offline hot-update validation"},
+  "policy": [
+    {
+      "key": "serve_args.max-num-seqs",
+      "apply_command": ["{python}", "hooks.py", "apply-policy"],
+      "restore_command": ["{python}", "hooks.py", "restore-policy"]
+    },
+    {
+      "key": "serve_args.enforce-eager",
+      "apply_command": ["{python}", "hooks.py", "apply-policy"],
+      "restore_command": ["{python}", "hooks.py", "restore-policy"]
+    }
+  ],
+  "code_modules": ["fake_engine_ops"],
+  "invalidate_command": ["{python}", "hooks.py", "invalidate"],
+  "rebuild_graphs_command": ["{python}", "hooks.py", "rebuild-graphs"],
+  "quiesce_command": ["{python}", "hooks.py", "quiesce"],
+  "resume_command": ["{python}", "hooks.py", "resume"],
+  "refresh_weights_command": ["{python}", "hooks.py", "refresh-weights"],
+  "restore_weights_command": ["{python}", "hooks.py", "restore-weights"]
+}

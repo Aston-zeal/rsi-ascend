@@ -23,6 +23,7 @@ target*.json
 !target.example.yaml
 !target.mock.example.yaml
 !examples/target*.yaml
+!examples/hot_reload/target.offline.yaml
 target*.local.yaml
 target*.local.yml
 target*.local.json

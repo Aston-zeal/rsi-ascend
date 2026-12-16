@@ -1,0 +1,62 @@
+# Offline single-cycle validation of the tiered hot-update path.
+# It starts examples/hot_reload/fake_engine.py as a real served process; no NPU,
+# no model and no agent CLI are involved.
+session:
+  name: hot-reload-offline
+  work_dir: ./runs/hot-reload-offline
+  budget_minutes: 30
+  max_cycles: 1
+model:
+  path: fake-model
+framework:
+  checkout: null
+hardware:
+  type: fake-npu
+  npus: 1
+probe:
+  kind: mock
+server:
+  kind: vllm
+  command: "python examples/hot_reload/fake_engine.py"
+  host: 127.0.0.1
+  port: 8011
+  launch_timeout_s: 60
+bench:
+  kind: mock
+profile:
+  kind: mock
+  enabled: false
+objective:
+  primary_metric: output_tps
+  accuracy:
+    enabled: true
+    kind: mock
+agent:
+  backend: mock
+  mock_script: ./examples/hot_reload/mock_agent.jsonl
+  turn_timeout_s: 5
+measurement:
+  round_cost_estimate_s: 1
+  launch_cost_estimate_s: 1
+  repeats: 2
+  warmup_rounds: 1
+base:
+  env:
+    RSI_HOTSWAP_CAPABILITIES: ./examples/hot_reload/capabilities.json
+    # The harness spawns `python` from PATH; this keeps the served process able to
+    # import rsi_ascend from the checkout. A real deployment installs the package
+    # into the served environment instead.
+    PYTHONPATH: .
+cannbot:
+  kernel_backend: mock
+levers:
+  source_patch: false
+  kernel: false
+hot_reload:
+  enabled: true
+  endpoint_file: ./runs/hot-reload-offline/hotswap.json
+  token_env: RSI_HOTSWAP_TOKEN
+  modules:
+    - fake_engine_ops
+  rebuild_graphs: true
+  timeout_s: 60

@@ -297,7 +297,14 @@ class HotSwapService:
     ) -> None:
         tree = ast.parse(source, filename=f"<hotswap:{module.__name__}>")
         functions: list[str] = []
-        for node in tree.body:
+        for index, node in enumerate(tree.body):
+            if (
+                index == 0
+                and isinstance(node, ast.Expr)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
+            ):
+                continue  # a module docstring changes no binding
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if node.decorator_list:
                     raise HotSwapError(f"{module.__name__}.{node.name}: decorated functions are refused")
